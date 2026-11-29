@@ -1,0 +1,580 @@
+openapi: 3.1.0
+info:
+  title: NexusClaim API
+  version: 1.0.0
+  description: |
+    Claims operations hub API. Bearer session tokens; RBAC + claim scope enforced server-side.
+    Every error uses the envelope { error: { code, message, details, requestId } }.
+    Lists are page/pageSize (max 100); audit and AI tables support cursor paging in production.
+servers:
+  - url: http://127.0.0.1:8787/api
+    description: Local reference build
+security:
+  - bearerAuth: []
+tags:
+  - name: Auth
+  - name: Claims
+  - name: Documents
+  - name: Money
+  - name: Automation
+  - name: Governance
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code:
+              type: string
+              examples: [WORKFLOW_REJECTED, SEPARATION_OF_DUTIES, AUTHORITY_EXCEEDED, FORBIDDEN]
+            message: { type: string }
+            details: {}
+            requestId: { type: string }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 6 }
+    LoginResponse:
+      type: object
+      properties:
+        token: { type: string }
+        user: { $ref: '#/components/schemas/User' }
+        permissions:
+          type: array
+          items: { type: string }
+        expiresInHours: { type: integer }
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string }
+        role:
+          type: string
+          enum: [CLAIMS_OPS_MANAGER, OPS_MANAGER, ADJUSTER, DOCUMENT_REVIEWER, PAYMENT_OPERATOR, DATA_ENGINEER, COMPLIANCE, CLIENT]
+        title: { type: string }
+        active: { type: boolean }
+        mfa: { type: boolean }
+    ClaimSummary:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: string, example: HPC-2026-000104 }
+        clientName: { type: string }
+        claimType: { type: string }
+        segment: { type: string, enum: [personal, commercial] }
+        status: { type: string }
+        statusLabel: { type: string }
+        amountClaimed: { type: number }
+        reserve: { type: number }
+        fraudBand: { type: string }
+        adjuster: { type: string, nullable: true }
+        sla:
+          type: object
+          properties:
+            hours: { type: number }
+            dueAt: { type: string, format: date-time }
+            remainingHours: { type: number }
+            breached: { type: boolean }
+    NextStep:
+      type: object
+      properties:
+        to: { type: string }
+        label: { type: string }
+        allowed: { type: boolean }
+        requiresReason: { type: boolean }
+        reason: { type: string, nullable: true }
+    TransitionRequest:
+      type: object
+      required: [to]
+      properties:
+        to: { type: string, example: DOCUMENT_REVIEW }
+        reason: { type: string, maxLength: 500 }
+    ClaimDetail:
+      allOf:
+        - $ref: '#/components/schemas/ClaimSummary'
+        - type: object
+          properties:
+            policyNumber: { type: string }
+            policyId: { type: string }
+            location: { type: string }
+            complexity: { type: integer }
+            authorityLimit: { type: number }
+            timeline:
+              type: array
+              items:
+                type: object
+                properties:
+                  at: { type: string, format: date-time }
+                  from: { type: string, nullable: true }
+                  to: { type: string }
+                  actor: { type: string }
+                  role: { type: string }
+                  reason: { type: string, nullable: true }
+            nextSteps:
+              type: array
+              items: { $ref: '#/components/schemas/NextStep' }
+            agents:
+              type: array
+              items: { type: string }
+    Report:
+      type: object
+      properties:
+        totals:
+          type: object
+          properties:
+            open: { type: integer }
+            closed: { type: integer }
+            paid: { type: number }
+            reserve: { type: number }
+paths:
+  /health:
+    get:
+      tags: [Governance]
+      security: []
+      summary: Liveness and build identity
+      responses:
+        '200': { description: OK }
+  /auth/login:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Sign in (rate limited to 20 attempts / 10 min / IP)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Rate limited
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current user, permissions and role scope
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+                  permissions:
+                    type: array
+                    items: { type: string }
+  /auth/me/consents:
+    get:
+      tags: [Auth]
+      summary: Consent state per purpose
+      responses:
+        '200': { description: OK }
+    post:
+      tags: [Auth]
+      summary: Grant or withdraw a consent purpose
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [purpose, granted]
+              properties:
+                purpose: { type: string, enum: [claims_processing, fraud_prevention, marketing] }
+                granted: { type: boolean }
+      responses:
+        '200': { description: Updated consent list }
+  /dashboard:
+    get:
+      tags: [Claims]
+      summary: Role-aware KPIs, chart series, attention queue and automation summary
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kpis:
+                    type: object
+                    properties:
+                      activeMembers: { type: integer }
+                      openClaims: { type: integer }
+                      pendingClaims: { type: integer }
+                      reserveAvailable: { type: number }
+                      slaCompliance: { type: integer }
+                  claimsBreakdown:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        value: { type: integer }
+                  attention:
+                    type: array
+                    items: { $ref: '#/components/schemas/ClaimSummary' }
+  /claims:
+    get:
+      tags: [Claims]
+      summary: Claim register, scoped by role
+      parameters:
+        - { in: query, name: status, schema: { type: string }, description: Comma-separated statuses }
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: segment, schema: { type: string, enum: [personal, commercial] } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: pageSize, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ClaimSummary' }
+                  total: { type: integer }
+                  counts:
+                    type: object
+                    additionalProperties: { type: integer }
+        '401': { description: Unauthenticated }
+        '403': { description: Missing claim:read }
+    post:
+      tags: [Claims]
+      summary: File a claim (FNOL). Supports Idempotency-Key.
+      parameters:
+        - { in: header, name: Idempotency-Key, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [policyId, claimType, lossDate, location, description, amountClaimed, declarationAccepted]
+              properties:
+                policyId: { type: string, format: uuid }
+                claimType: { type: string, enum: [Motor, Property, Health, Travel, Liability] }
+                lossDate: { type: string, format: date-time }
+                location: { type: string, minLength: 2 }
+                description: { type: string, minLength: 10 }
+                amountClaimed: { type: number, exclusiveMinimum: 0 }
+                declarationAccepted: { type: boolean, const: true }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  claim: { $ref: '#/components/schemas/ClaimDetail' }
+        '422':
+          description: Policy ineligible or exceeds sum insured
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /claims/{id}:
+    get:
+      tags: [Claims]
+      summary: Claim workspace payload (role-masked)
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClaimDetail' }
+        '404': { description: Not found or outside your scope }
+  /claims/{id}/transitions:
+    post:
+      tags: [Claims]
+      summary: Advance the claim through the state machine
+      description: |
+        Guards run in order; failure returns 422 WORKFLOW_REJECTED with the reason.
+        Role/scope violations return 403. Separations of duties are re-checked here.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TransitionRequest' }
+      responses:
+        '200':
+          description: Transition applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  claim: { $ref: '#/components/schemas/ClaimDetail' }
+        '403':
+          description: Role cannot perform this transition
+        '422':
+          description: Guard failed (reason in message)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /claims/{id}/assign:
+    post:
+      tags: [Claims]
+      summary: Assign an adjuster (moves assignment → investigation)
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [adjusterId]
+              properties:
+                adjusterId: { type: string, format: uuid }
+      responses:
+        '200': { description: Assigned }
+  /claims/{id}/coverage-check:
+    post:
+      tags: [Automation]
+      summary: Run Beacon coverage-checker (advisory)
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Suggestion stored; apply via /agent-runs/{runId}/apply
+  /claims/{id}/evaluations:
+    post:
+      tags: [Claims]
+      summary: Submit the adjuster evaluation and reserve
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Submitted }
+        '403': { description: Requires evaluation:write }
+  /claims/{id}/reserve/review:
+    post:
+      tags: [Money]
+      summary: Manager decision on a reserve (approve, modify, return)
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Decision recorded }
+        '403': { description: Preparer cannot approve, or authority exceeded }
+  /claims/{id}/compliance:
+    post:
+      tags: [Money]
+      summary: Compliance clear, hold or release
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Recorded }
+  /claims/{id}/settlement/approve:
+    post:
+      tags: [Money]
+      summary: Approve the settlement within authority
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Approved }
+        '403': { description: Separation of duties or authority exceeded }
+  /claims/{id}/payee/verify:
+    post:
+      tags: [Money]
+      summary: Verify the payee (a second person)
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Verified }
+        '403': { description: The bank-detail changer cannot verify }
+  /claims/{id}/payments:
+    post:
+      tags: [Money]
+      summary: Issue a payment (simulated adapter)
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Payment issued, claim moves to Paid }
+        '409': { description: Already paid }
+        '422': { description: No approval, unverified payee or open block }
+  /claims/{id}/closure:
+    post:
+      tags: [Money]
+      summary: Close a paid claim and release reserves
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Closed }
+        '403': { description: Requires closure:decide }
+  /documents/{id}/review:
+    post:
+      tags: [Documents]
+      summary: Accept or reject a document
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [ACCEPT, REJECT] }
+                reason: { type: string, maxLength: 400 }
+      responses:
+        '200': { description: Reviewed }
+        '403': { description: Uploader cannot review, or role lacks document:review }
+  /claims/{id}/agents/{agent}:
+    post:
+      tags: [Automation]
+      summary: Run a Beacon agent
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - in: path
+          name: agent
+          required: true
+          schema:
+            type: string
+            enum: [intake-parser, claim-summarizer, coverage-checker, triage-router, reserve-recommender, denial-letter-drafter, payee-anomaly, subrogation-assessor]
+      responses:
+        '200': { description: Run stored with confidence and rationale }
+        '403': { description: Role cannot run this agent }
+  /agent-runs/{id}/apply:
+    post:
+      tags: [Automation]
+      summary: Apply a suggestion (audited under the acting role)
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Applied }
+        '409': { description: Already decided }
+  /agent-runs/{id}/discard:
+    post:
+      tags: [Automation]
+      summary: Discard a suggestion
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Discarded }
+  /automation/autopilot/run:
+    post:
+      tags: [Automation]
+      summary: Run an Auto-Pilot sweep
+      responses:
+        '200':
+          description: Sweep result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: object
+                    properties:
+                      intake: { type: integer }
+                      documents: { type: integer }
+                      routing: { type: integer }
+                      precomputed: { type: integer }
+                      escalated: { type: integer }
+        '409': { description: Auto-Pilot is switched off }
+  /automation/autopilot:
+    put:
+      tags: [Automation]
+      summary: Enable or disable Auto-Pilot (Claims Manager / Compliance)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200': { description: Switched and audited }
+  /queues/{name}:
+    get:
+      tags: [Claims]
+      summary: Role-scoped work queue
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema: { type: string, enum: [intake, documents, reserves, compliance, payments, closure, assignment] }
+      responses:
+        '200': { description: OK }
+  /tasks:
+    get:
+      tags: [Claims]
+      summary: Tasks for the current role or all tasks
+      parameters:
+        - { in: query, name: scope, schema: { type: string, enum: [mine, all] } }
+      responses:
+        '200': { description: OK }
+  /audit-logs:
+    get:
+      tags: [Governance]
+      summary: Hash-chained audit entries (requires audit:read)
+      responses:
+        '200': { description: OK }
+        '403': { description: Missing audit:read }
+  /audit-logs/verify:
+    get:
+      tags: [Governance]
+      summary: Recompute the hash chain
+      responses:
+        '200':
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean }
+                  entries: { type: integer }
+                  firstBrokenSeq: { type: integer, nullable: true }
+  /customers:
+    get:
+      tags: [Governance]
+      summary: Customer records with consent state (requires customer:read)
+      responses:
+        '200': { description: OK }
+  /customers/export:
+    get:
+      tags: [Governance]
+      summary: Data-subject export (CSV), audit-logged
+      responses:
+        '200':
+          description: CSV
+          content:
+            text/csv: {}
+  /reports/summary:
+    get:
+      tags: [Governance]
+      summary: Operational report aggregates
+      responses:
+        '200': { description: OK }

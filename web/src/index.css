@@ -1,0 +1,118 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Sora", "Inter", ui-sans-serif, sans-serif;
+
+  --color-canvas: #f6f5fb;
+  --color-ink: #191731;
+  --color-muted: #7a7890;
+  --color-line: #eceaf4;
+  --color-brand: #5b3df5;
+  --color-brand-soft: #efeafe;
+  --color-plum: #3a1f6e;
+  --color-orchid: #e879f9;
+  --color-mint: #dcfce7;
+  --color-butter: #fef3c7;
+}
+
+@layer base {
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-canvas font-sans text-ink antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "ss01";
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--color-brand) 18%, transparent);
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-display tracking-tight;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #d9d5e8;
+    border-radius: 999px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-line bg-white;
+    box-shadow: 0 1px 2px rgba(25, 23, 49, 0.04), 0 22px 44px -34px rgba(25, 23, 49, 0.4);
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-brand px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#4b2ee6] disabled:cursor-not-allowed disabled:opacity-50;
+    box-shadow: 0 10px 22px -14px rgba(91, 61, 245, 0.9);
+  }
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-white px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-canvas disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-soft {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-brand-soft px-3.5 py-2 text-sm font-semibold text-brand transition-colors hover:bg-[#e4d9ff] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-xs {
+    @apply rounded-lg px-2.5 py-1.5 text-xs;
+  }
+  .input {
+    @apply w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink outline-none transition placeholder:text-muted/60 focus:border-brand focus:ring-4 focus:ring-brand/10;
+  }
+  .label {
+    @apply mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-muted;
+  }
+  .badge {
+    @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold leading-none;
+  }
+  .th {
+    @apply px-4 py-3 text-left text-[10px] font-semibold uppercase tracking-[0.12em] text-muted;
+  }
+  .td {
+    @apply px-4 py-3.5 align-middle text-sm;
+  }
+  .nav-item {
+    @apply flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] font-medium text-white/70 transition-colors hover:bg-white/10 hover:text-white;
+  }
+  .nav-item-active {
+    @apply flex w-full items-center gap-3 rounded-xl bg-white/15 px-3 py-2.5 text-[13px] font-semibold text-white;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 8px 18px -12px rgba(0, 0, 0, 0.6);
+  }
+  .section-title {
+    @apply font-display text-[15px] font-semibold text-ink;
+  }
+  .hint {
+    @apply text-xs leading-relaxed text-muted;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:border-brand/40 hover:text-ink;
+  }
+  .chip-active {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-brand bg-brand-soft px-3 py-1.5 text-xs font-semibold text-brand;
+  }
+  .table-wrap {
+    @apply w-full overflow-x-auto;
+  }
+}
+
+@utility bg-grid {
+  background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.14) 1px, transparent 0);
+  background-size: 22px 22px;
+}

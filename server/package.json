@@ -1,0 +1,23 @@
+{
+  "name": "nexusclaim-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "NexusClaim API — Express 5 modular monolith",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=.env src/index.js",
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "check": "node --check src/index.js && node --check src/app.js && node --check src/errors.js && node --check src/routes.js && node --check src/workflow.js && node --check src/beacon.js && node --check src/store.js && node --check src/auth.js && node --check src/rbac.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
+    "jose": "^5.9.6",
+    "zod": "^3.24.1"
+  }
+}
