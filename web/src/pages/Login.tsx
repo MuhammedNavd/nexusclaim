@@ -31,7 +31,11 @@ export default function Login() {
   const [accounts, setAccounts] = useState<{ email: string; name: string; role: Role; title: string }[]>([]);
 
   useEffect(() => {
-    Api.demoAccounts().then((res) => setAccounts(res.accounts)).catch(() => setAccounts([]));
+    // Optional convenience list: production disables it, and the page already
+    // says so, so a failure here must not raise a pop-up.
+    withInlineErrors(() => Api.demoAccounts())
+      .then((res) => setAccounts(res.accounts))
+      .catch(() => setAccounts([]));
   }, []);
 
   useEffect(() => {
