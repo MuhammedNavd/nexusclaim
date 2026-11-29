@@ -21,6 +21,8 @@ Severity: **S1** breaks the app or leaks data · **S2** wrong result, poor resil
 | 7 | S2 | `web/src/pages/ClaimWorkspace.tsx`, `web/src/lib/api.ts` | The Data Engineer mask returns `{id, name, status}` per document and `{verified}` for the payee, but the workspace rendered `undefined KB`, `OCR NaN%` and `payee · ` for that role. | `DocumentRow`/`payee` types now model the masked shape; the UI renders only fields the role received and states "Content restricted to your role". |
 | 8 | S3 | `server/src/index.js` | The Express app was built inside the bootstrap file, so the same app could not be reused by a serverless entry point without copy-paste drift. | `server/src/app.js` exports `createApp()`; `index.js` and `api/index.js` (Vercel) both use it. |
 | 9 | S3 | Repo root | No deployment target was defined; `vercel.json` and a serverless entry point were missing. | Added `vercel.json` (static SPA + `api/index.js` function, SPA fallback) and `api/index.js` (lazy app init, URL normalisation, JSON bootstrap error). |
+| 10 | S2 | `web/src/lib/report.ts`, `web/src/lib/api.ts`, `web/src/pages/*` | **Double pop-ups.** Every failure a screen already explained inline was also raised as a global pop-up: a wrong password showed the form banner *and* an identical `INVALID_CREDENTIALS` card; a failed page load showed the notice *and* the toast. | `withInlineErrors()` marks the work whose screen renders its own banner (sign-in, page loads, workspace actions); the report channel suppresses repeats of the same failure within 3 s; a reported `ApiError` is flagged so the `unhandledrejection` handler cannot report it twice. |
+| 11 | S2 | `vercel.json` | The first production build failed with exit 127 (`tsc: command not found`) because the project sets `NODE_ENV=production`, which makes `npm install` skip devDependencies — TypeScript and Vite were never installed. | Install command is now `npm install --include=dev`; the rebuild succeeded and was promoted to `https://nexusclaim.vercel.app`. |
 
 ---
 
@@ -41,9 +43,11 @@ Severity: **S1** breaks the app or leaks data · **S2** wrong result, poor resil
 
 `<ErrorToaster>` subscribes and shows up to three dismissible pop-ups (10 s auto-dismiss, duplicate-suppressed, `role="alert"`, bottom-right on desktop and clear of the mobile tab bar). Each report is forwarded to `POST /api/errors/client` (rate limited, 60/min/IP) so the operator sees the user's view.
 
+**One surface per failure.** A screen that can explain a failure next to the control (the sign-in form, a page-level notice, a workspace action) marks that call with `withInlineErrors()`; the channel then records and forwards the error but shows no pop-up. Everything else — runtime errors, uncaught rejections, render crashes, actions on screens with no inline surface — still pops up. `reportAppError` also drops a repeat of the same failure within 3 s (two loaders, a rethrow, a double-invoked effect), so one fault never stacks two identical cards.
+
 **Operator view.** `GET /api/errors/recent` (permission `audit:read`) and **Administration → System → Recent application errors** list time, source (server/client), code, message, route and request ID, with a total count since start.
 
-**Verification:** signed in as Data Engineer and opened `/claims/missing-claim-id`. The page showed "Claim not found" **and** the pop-up `Request failed · Claim not found · NOT_FOUND · HTTP 404 · req 0708d5dc`. Compliance's admin console then listed the same client-reported error with its route.
+**Verification:** signed in as Data Engineer and opened `/claims/missing-claim-id`. The page showed "Claim not found" with a single pop-up `Request failed · Claim not found · NOT_FOUND · HTTP 404 · req 0708d5dc`. Compliance's admin console then listed the same client-reported error with its route. After the dedupe fix, a rejected sign-in renders **one** inline banner and **zero** pop-ups (`0 [role="alert"]`), while a forced unhandled rejection still raises exactly one `Application error` pop-up.
 
 ---
 

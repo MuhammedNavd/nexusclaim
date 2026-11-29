@@ -317,11 +317,13 @@ MVP runs on **$0/month** free-forever tiers (domain excluded): Vercel Hobby, Neo
 
 **Verification performed:** `npm run check` (TypeScript + API syntax) passes; `npm run build` passes; `npm run smoke` passes 14/14 against a running API (auth, wrong password, unauthenticated access, dashboard aggregates, claim scoping, workspace payload, illegal transition 422, RBAC 403, client isolation, Auto-Pilot sweep, audit chain, audit permission).
 
-**Role matrix (all nine accounts, every screen endpoint):** no 5xx for any role; permissions land where the matrix says — Claims Ops Manager 403 on customers/audit/admin, Data Engineer 403 on reports/compliance/admin, Payment Operator 403 on Automation, client 403 on everything staff-only, Compliance 200 everywhere. The workspace payload was inspected per role: AI runs present for staff, stripped for Data Engineer and client; notes stripped for client; fraud score hidden from client; payee reduced for Data Engineer. Rendered in the browser at 1440×900 and 390×844 as Adjuster, Document Reviewer, Payment Operator, Data Engineer, Compliance and client: no page-level horizontal overflow, no `undefined`/`NaN` text, compact stage indicator on mobile, and the error pop-up verified end to end. Modals, file uploads and the full FNOL→closed journey were exercised earlier in the build; they were not re-run in this pass.
+**Role matrix (all nine accounts, every screen endpoint):** no 5xx for any role; permissions land where the matrix says — Claims Ops Manager 403 on customers/audit/admin, Data Engineer 403 on reports/compliance/admin, Payment Operator 403 on Automation, client 403 on everything staff-only, Compliance 200 everywhere. The workspace payload was inspected per role: AI runs present for staff, stripped for Data Engineer and client; notes stripped for client; fraud score hidden from client; payee reduced for Data Engineer. Rendered in the browser at 1440×900 and 390×844 as Adjuster, Document Reviewer, Payment Operator, Data Engineer, Compliance and client: no page-level horizontal overflow, no `undefined`/`NaN` text, compact stage indicator on mobile, and the error pop-up verified end to end. Each failure now surfaces exactly once: a rejected sign-in shows its inline banner with no pop-up, while a failure no screen explains (unhandled rejection, uncaught error, render crash) still raises one pop-up. Modals, file uploads and the full FNOL→closed journey were exercised earlier in the build; they were not re-run in this pass.
 
 ---
 
 ## 11. Deploy to Vercel
+
+**Live:** <https://nexusclaim.vercel.app> — production, built from `main` on every push to that branch. `GET /api/health` returns the same JSON envelope as local.
 
 The repository is a two-part deploy: static SPA output from `web/dist` and one serverless function that serves the same Express app as local development.
 
@@ -330,7 +332,9 @@ vercel link          # choose the project
 vercel --prod        # build: npm run build, output: web/dist
 ```
 
-`vercel.json` already pins the build (`npm run build`), the output directory (`web/dist`), the function (`api/index.js`) and the SPA fallback, so `vercel --prod` needs no flags. `api/index.js` lazy-loads the app, normalises the rewritten URL back under `/api` and returns JSON (not an HTML error page) if bootstrap fails.
+`vercel.json` already pins the install (`npm install --include=dev`), the build (`npm run build`), the output directory (`web/dist`), the function (`api/index.js`) and the SPA fallback, so `vercel --prod` needs no flags. `api/index.js` lazy-loads the app, normalises the rewritten URL back under `/api` and returns JSON (not an HTML error page) if bootstrap fails.
+
+The `--include=dev` flag is required, not cosmetic: with `NODE_ENV=production` set, plain `npm install` skips devDependencies, the build then fails on `tsc: command not found` (exit 127), and the deployment never starts.
 
 **Required environment variables** (Project → Settings → Environment Variables, never in the repo):
 
