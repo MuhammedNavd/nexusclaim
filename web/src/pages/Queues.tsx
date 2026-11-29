@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ChevronRight, Inbox } from 'lucide-react';
 import { Api, ApiError, type QueueRow } from '../lib/api';
+import { withInlineErrors } from '../lib/report';
 import { Badge, Card, Empty, Notice, PageHeader, Spinner, Tabs } from '../components/ui';
 import { dateShort, money, relative, slaLabel, statusTone } from '../lib/format';
 
@@ -25,7 +26,7 @@ export default function Queues() {
   const load = useCallback(async (queue: string) => {
     setLoading(true);
     try {
-      const res = await Api.queue(queue);
+      const res = await withInlineErrors(() => Api.queue(queue));
       setRows(res.data);
       setError(null);
     } catch (err) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, CheckSquare, Clock, ListChecks } from 'lucide-react';
 import { Api, ApiError, type Task } from '../lib/api';
+import { withInlineErrors } from '../lib/report';
 import { Badge, Card, Empty, Notice, PageHeader, Spinner, Tabs } from '../components/ui';
 import { dateShort, relative, titleCase } from '../lib/format';
 
@@ -17,7 +18,7 @@ export default function Tasks() {
 
   const load = useCallback(async () => {
     try {
-      const res = await Api.tasks('all');
+      const res = await withInlineErrors(() => Api.tasks('all'));
       setTasks(res.data);
       setError(null);
     } catch (err) {
@@ -34,7 +35,7 @@ export default function Tasks() {
   const complete = async (task: Task) => {
     setBusyId(task.id);
     try {
-      await Api.updateTask(task.id, 'DONE');
+      await withInlineErrors(() => Api.updateTask(task.id, 'DONE'));
       setTasks((rows) => rows.map((row) => (row.id === task.id ? { ...row, status: 'DONE' } : row)));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not close the task');

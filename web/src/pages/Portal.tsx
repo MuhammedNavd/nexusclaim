@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { Api, ApiError, type ClaimDetail, type ClaimSummary, type Policy } from '../lib/api';
 import { useSession } from '../lib/session';
+import { withInlineErrors } from '../lib/report';
 import { Badge, Card, Empty, Field, Modal, Notice, PageHeader, Progress, Spinner, StatCard, Toggle } from '../components/ui';
 import { compactMoney, dateShort, money, relative, statusTone, titleCase } from '../lib/format';
 
@@ -41,11 +42,13 @@ export default function Portal() {
 
   const load = useCallback(async () => {
     try {
-      const [claimList, policyList, consentList] = await Promise.all([Api.claims('?pageSize=50'), Api.policies(), Api.httpConsents()]);
+      const [claimList, policyList, consentList] = await withInlineErrors(() =>
+        Promise.all([Api.claims('?pageSize=50'), Api.policies(), Api.httpConsents()]),
+      );
       setClaims(claimList.data);
       setPolicies(policyList.data);
       setConsents(consentList.consents);
-      const own = await Promise.all(claimList.data.slice(0, 5).map((row) => Api.claim(row.id)));
+      const own = await withInlineErrors(() => Promise.all(claimList.data.slice(0, 5).map((row) => Api.claim(row.id))));
       setDetails(own);
       if (policyList.data[0] && !form.policyId) {
         setForm((prev) => ({ ...prev, policyId: policyList.data[0].id, claimType: policyList.data[0].claimType }));
@@ -64,7 +67,7 @@ export default function Portal() {
 
   const toggleConsent = async (purpose: string, granted: boolean) => {
     try {
-      const res = await Api.httpSetConsent(purpose, granted);
+      const res = await withInlineErrors(() => Api.httpSetConsent(purpose, granted));
       setConsents(res.consents);
       setNotice('Consent updated. Withdrawing marketing consent never affects a claim.');
     } catch (err) {
@@ -76,7 +79,7 @@ export default function Portal() {
     setBusy(true);
     setError(null);
     try {
-      const res = await Api.createClaim({
+      const res = await withInlineErrors(() => Api.createClaim({
         policyId: form.policyId,
         claimType: form.claimType,
         lossDate: new Date(form.lossDate).toISOString(),
@@ -84,7 +87,7 @@ export default function Portal() {
         description: form.description,
         amountClaimed: Number(form.amountClaimed),
         declarationAccepted: true,
-      });
+      }));
       setWizard(false);
       navigate(`/claims/${res.claim.id}`);
     } catch (err) {
@@ -199,7 +202,9 @@ export default function Portal() {
                       const file = event.target.files?.[0];
                       if (!file) return;
                       try {
-                        await Api.uploadDocument(claim.id, { name: file.name, artifact: artifact.name, sizeKb: Math.max(1, Math.round(file.size / 1024) || 320) });
+                        await withInlineErrors(() =>
+                          Api.uploadDocument(claim.id, { name: file.name, artifact: artifact.name, sizeKb: Math.max(1, Math.round(file.size / 1024) || 320) }),
+                        );
                         setNotice(`${file.name} uploaded. We will review it and tell you if anything else is needed.`);
                         await load();
                       } catch (err) {

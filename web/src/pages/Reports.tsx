@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BarChart3, Banknote, ShieldAlert, Timer } from 'lucide-react';
 import { Api, ApiError } from '../lib/api';
+import { withInlineErrors } from '../lib/report';
 import { Card, Notice, PageHeader, Progress, Spinner, StatCard } from '../components/ui';
 import { StageBars } from '../components/Charts';
 import { compactMoney, money } from '../lib/format';
@@ -12,7 +13,7 @@ export default function Reports() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    Api.reports()
+    withInlineErrors(() => Api.reports())
       .then(setData)
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load reports'));
   }, []);

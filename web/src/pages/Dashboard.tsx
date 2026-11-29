@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { Api, ApiError, type DashboardPayload } from '../lib/api';
 import { useSession } from '../lib/session';
+import { withInlineErrors } from '../lib/report';
 import { Badge, Card, Empty, Notice, PageHeader, Progress, Spinner, StatCard } from '../components/ui';
 import { AmountTrend, ClaimsDonut, ConsumptionList } from '../components/Charts';
 import { compactMoney, dateShort, money, relative, slaLabel, statusTone, titleCase } from '../lib/format';
@@ -21,7 +22,7 @@ export default function Dashboard() {
 
   const load = useCallback(async () => {
     try {
-      setData(await Api.dashboard());
+      setData(await withInlineErrors(() => Api.dashboard()));
       setError(null);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not load the dashboard');
@@ -38,7 +39,7 @@ export default function Dashboard() {
     setBusy(true);
     setNotice(null);
     try {
-      const res = await Api.sweep();
+      const res = await withInlineErrors(() => Api.sweep());
       const { intake, documents, routing, precomputed, escalated } = res.result;
       setNotice(`Auto-Pilot sweep complete — ${intake + documents + routing + precomputed} routine steps handled, ${escalated} left for people.`);
       await load();

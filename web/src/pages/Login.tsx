@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, Eye, EyeOff, Gauge, LockKeyhole, ShieldCheck } from 'lucide-react';
 import { Api, ApiError, type Role } from '../lib/api';
 import { useSession } from '../lib/session';
+import { withInlineErrors } from '../lib/report';
 import { Notice } from '../components/ui';
 
 const ROLE_LABEL: Record<Role, string> = {
@@ -42,7 +43,7 @@ export default function Login() {
     setBusy(true);
     setError(null);
     try {
-      const signedIn = await login(email, password);
+      const signedIn = await withInlineErrors(() => login(email, password));
       const from = (location.state as { from?: string } | null)?.from;
       navigate(from ?? (signedIn.role === 'CLIENT' ? '/portal' : '/'), { replace: true });
     } catch (err) {

@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronRight, Filter, FolderOpen, Search, SlidersHorizontal } from 'lucide-react';
 import { Api, ApiError, type ClaimSummary } from '../lib/api';
 import { useSession } from '../lib/session';
+import { withInlineErrors } from '../lib/report';
 import { Badge, Card, Empty, Notice, PageHeader, Spinner } from '../components/ui';
 import { dateShort, money, slaLabel, statusTone, titleCase } from '../lib/format';
 
@@ -45,7 +46,7 @@ export default function Claims() {
       if (segment) search.set('segment', segment);
       if (query) search.set('q', query);
       search.set('pageSize', '100');
-      const res = await Api.claims(`?${search.toString()}`);
+      const res = await withInlineErrors(() => Api.claims(`?${search.toString()}`));
       setRows(res.data);
       setCounts(res.counts);
       setError(null);

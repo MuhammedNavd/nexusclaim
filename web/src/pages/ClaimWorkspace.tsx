@@ -8,6 +8,7 @@ import {
   Api, ApiError, type AiRun, type ClaimDetail, type DocumentRow, type NextStep, type User,
 } from '../lib/api';
 import { useSession } from '../lib/session';
+import { withInlineErrors } from '../lib/report';
 import { Avatar, Badge, Card, Empty, Field, KeyValue, Modal, Notice, Progress, Spinner, Tabs } from '../components/ui';
 import { dateShort, dateTime, money, relative, slaLabel, statusTone, titleCase } from '../lib/format';
 
@@ -49,7 +50,7 @@ export default function ClaimWorkspace() {
   const load = useCallback(async () => {
     if (!id) return;
     try {
-      const data = await Api.claim(id);
+      const data = await withInlineErrors(() => Api.claim(id));
       setClaim(data);
       setError(null);
       setEvaluation({
@@ -80,7 +81,7 @@ export default function ClaimWorkspace() {
     setBusy(label);
     setToast(null);
     try {
-      const result = await action();
+      const result = await withInlineErrors(action);
       if (result) setClaim(result);
       else await load();
       setToast({ tone: 'green', message: success });

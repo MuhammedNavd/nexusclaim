@@ -1,4 +1,4 @@
-import { reportAppError } from './report';
+import { isInlineSurface, reportAppError } from './report';
 
 const TOKEN_KEY = 'nexusclaim.token';
 
@@ -12,6 +12,8 @@ export class ApiError extends Error {
   status: number;
   code: string;
   details?: unknown;
+  /** Set once the failure has been reported, so it is never reported twice. */
+  reported?: boolean;
   constructor(status: number, code: string, message: string, details?: unknown) {
     super(message);
     this.status = status;
@@ -34,6 +36,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   } catch (cause) {
     reportAppError({
       kind: 'network',
+      silent: isInlineSurface(),
       code: 'NETWORK_ERROR',
       message: 'Cannot reach the NexusClaim API. Check your connection, then try again.',
       detail: cause instanceof Error ? cause.stack : String(cause),
@@ -64,11 +67,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       payload?.error?.message ?? `Request failed (${res.status}).`,
       payload?.error?.details,
     );
+    failure.reported = true;
     // A 401 other than a rejected sign-in already redirects; anything else is
     // surfaced in the global pop-up as well as thrown for the page to handle.
     if (!(res.status === 401 && path !== '/auth/login')) {
       reportAppError({
         kind: 'api',
+        silent: isInlineSurface(),
         status: res.status,
         code: failure.code,
         message: failure.message,
