@@ -27,6 +27,7 @@ Open **http://127.0.0.1:5173** and sign in with any demo account (password `Nexu
 | Free-tier cost model with paid triggers | [`docs/COST-MODEL.md`](docs/COST-MODEL.md) |
 | Delivery plan: phases, RACI, exit criteria, go-live checklist | [`docs/IMPLEMENTATION-PLAN.md`](docs/IMPLEMENTATION-PLAN.md) |
 | OpenAPI 3.1 contract | [`docs/openapi.yaml`](docs/openapi.yaml) |
+| Code review: fixed defects, accepted risks, next actions | [`docs/CODE-REVIEW.md`](docs/CODE-REVIEW.md) |
 | Contract smoke check (auth, RBAC, workflow, audit chain) | `scripts/smoke.mjs` (`npm run smoke`) |
 
 **Design language** follows the supplied reference: deep purple→indigo gradient sidebar, off-white canvas, white rounded cards with soft borders, royal-purple primary charts, orchid-pink secondary trend, pastel green/amber/rose status chips, charcoal headings and slate labels. Tokens live in `web/src/index.css` (`@theme`).
@@ -264,6 +265,19 @@ The SPA is responsive from phone width; there is **no installable PWA and no off
 - Consistent error envelope `{ error: { code, message, details, requestId } }`; stable codes for workflow, separation-of-duties and authority errors.
 - `Idempotency-Key` on FNOL and payment issuance; page/pageSize lists (max 100); `X-Request-Id` on every response.
 - Sign-in is rate limited (20 attempts / 10 min / IP); Helmet headers and a CORS allow-list are on.
+
+### Error handling (one filter, one pop-up)
+
+Every failure travels the same path, on both sides of the wire:
+
+| Layer | Behaviour |
+| --- | --- |
+| Server filter | `server/src/app.js` ends with one error middleware. Express 5 forwards rejected promises to it, so no route carries a `try/catch` just to stay alive. It normalises the failure (malformed JSON → 400 `INVALID_JSON`, oversized body → 413, Zod → 400 `VALIDATION_ERROR`, anything else → its status or 500), records it in a bounded registry without bodies, tokens or bank detail, logs 5xx with the request ID and returns `{ error: { code, message, details, requestId } }`. Internal messages are masked for 5xx, so a stack trace never reaches a browser. |
+| Process guards | `unhandledRejection` is recorded and logged without killing the API; `uncaughtException` is recorded, closes the listener and exits non-zero. |
+| Browser | `web/src/lib/report.ts` collects API failures, `window.onerror`, `unhandledrejection` and React render crashes. `<ErrorToaster>` shows up to three dismissible pop-ups (10 s, duplicate-suppressed) with the code, HTTP status, request ID and route. `ErrorBoundary` replaces a blank screen with an explained page plus reload. |
+| Operator | `GET /api/errors/recent` (`audit:read`) and **Administration → System → Recent application errors** list time, source (server/client), code, message, where and request ID. `POST /api/errors/client` accepts browser reports (rate limited, 60/min/IP). |
+
+Prove it: open any claim URL with a made-up id (`/#/claims/missing-claim-id` equivalent: `/claims/missing-claim-id`). The page says the claim was not found and the pop-up shows `NOT_FOUND · HTTP 404 · req …`; Compliance then sees the same report in Administration → System.
 - Zod validates every body and query; passwords use scrypt; bank details and contacts use AES-256-GCM helpers.
 - Full contract: [`docs/openapi.yaml`](docs/openapi.yaml). Health: `GET /api/health`.
 
@@ -301,17 +315,48 @@ MVP runs on **$0/month** free-forever tiers (domain excluded): Vercel Hobby, Neo
 
 **Deliberately not built (documented in the plan):** PostgreSQL/RLS/triggers (reference store is in-memory), real file storage and malware scanning, SSO/MFA, real email/SMS/push, a live payment portal, PWA/offline, managed OCR, OpenTelemetry, load/pen/accessibility testing. The seed resets on restart. Treat this as an executable specification and UX reference, not a system holding real claims.
 
-**Verification performed:** `npm run build` (TypeScript + Vite) passes; `npm run smoke` passes 14/14 against a running API (auth, wrong password, unauthenticated access, dashboard aggregates, claim scoping, workspace payload, illegal transition 422, RBAC 403, client isolation, Auto-Pilot sweep, audit chain, audit permission). The UI was rendered and the login screen inspected; individual screens were not clicked through in an automated browser.
+**Verification performed:** `npm run check` (TypeScript + API syntax) passes; `npm run build` passes; `npm run smoke` passes 14/14 against a running API (auth, wrong password, unauthenticated access, dashboard aggregates, claim scoping, workspace payload, illegal transition 422, RBAC 403, client isolation, Auto-Pilot sweep, audit chain, audit permission).
+
+**Role matrix (all nine accounts, every screen endpoint):** no 5xx for any role; permissions land where the matrix says — Claims Ops Manager 403 on customers/audit/admin, Data Engineer 403 on reports/compliance/admin, Payment Operator 403 on Automation, client 403 on everything staff-only, Compliance 200 everywhere. The workspace payload was inspected per role: AI runs present for staff, stripped for Data Engineer and client; notes stripped for client; fraud score hidden from client; payee reduced for Data Engineer. Rendered in the browser at 1440×900 and 390×844 as Adjuster, Document Reviewer, Payment Operator, Data Engineer, Compliance and client: no page-level horizontal overflow, no `undefined`/`NaN` text, compact stage indicator on mobile, and the error pop-up verified end to end. Modals, file uploads and the full FNOL→closed journey were exercised earlier in the build; they were not re-run in this pass.
 
 ---
 
-## 11. Project structure
+## 11. Deploy to Vercel
+
+The repository is a two-part deploy: static SPA output from `web/dist` and one serverless function that serves the same Express app as local development.
+
+```bash
+vercel link          # choose the project
+vercel --prod        # build: npm run build, output: web/dist
+```
+
+`vercel.json` already pins the build (`npm run build`), the output directory (`web/dist`), the function (`api/index.js`) and the SPA fallback, so `vercel --prod` needs no flags. `api/index.js` lazy-loads the app, normalises the rewritten URL back under `/api` and returns JSON (not an HTML error page) if bootstrap fails.
+
+**Required environment variables** (Project → Settings → Environment Variables, never in the repo):
+
+| Name | Value |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `JWT_SECRET` | 48+ random bytes, base64url (`node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`) |
+| `FIELD_ENCRYPTION_KEY` | a second independent random value, same length |
+| `APP_ORIGIN` | the deployment origin, e.g. `https://nexusclaim.vercel.app` |
+| `AI_PROVIDER` | `beacon` (optional; the default) |
+
+The API refuses to start in production without the two secrets — that is deliberate. `APP_ORIGIN` only governs cross-origin calls; the SPA calls its own origin, so a wrong value does not break the demo.
+
+**Read this before sharing the link:** serverless functions are stateless. Each cold start reseeds the in-memory store, so **reads, sign-in and the whole UI work, but a state change may not survive the next request** if it lands on a different instance. Treat the Vercel URL as a UI/UX demo, not a system of record. The fix is the phase-0 Postgres/RLS work in [`docs/IMPLEMENTATION-PLAN.md`](docs/IMPLEMENTATION-PLAN.md), after which the same deployment holds real state.
+
+---
+
+## 12. Project structure
 
 ```
 .
 ├── server/                   Express 5 API (modular monolith)
 │   └── src/
-│       ├── index.js          bootstrap, middleware, error envelope
+│       ├── index.js          bootstrap, process-level guards
+│       ├── app.js            createApp(): middleware, CORS, 404, error filter
+│       ├── errors.js         normalisation + bounded error registry
 │       ├── routes.js         all endpoints, serializers, RBAC gates
 │       ├── workflow.js       statuses, transitions, guards
 │       ├── rbac.js           roles, permissions, claim scope, SoD
@@ -321,20 +366,22 @@ MVP runs on **$0/month** free-forever tiers (domain excluded): Vercel Hobby, Neo
 │       └── env.js            validated configuration, no secrets in code
 ├── web/                      React 19 + Vite + Tailwind 4 SPA
 │   └── src/
-│       ├── components/       shell, UI primitives, charts
-│       ├── lib/              API client, session, formatting
+│       ├── components/       shell, UI primitives, charts, error pop-ups
+│       ├── lib/              API client, session, formatting, error bus
 │       └── pages/            dashboard, claims, workspace, queues, tasks,
 │                             automation, payments, reports, members,
 │                             compliance, admin, portal, login
+├── api/index.js              Vercel serverless entry (wraps createApp)
+├── vercel.json               static SPA + function + SPA fallback
 ├── docs/                     architecture, PRD analysis, compliance,
-│                             secrets, cost, plan, OpenAPI
+│                             secrets, cost, plan, code review, OpenAPI
 ├── scripts/smoke.mjs         API contract smoke check
 └── .env.example              variable names only — no values
 ```
 
 ---
 
-## 12. Assumptions worth knowing
+## 13. Assumptions worth knowing
 
 1. The attached PRD is the product of record (insurance claims hub), not a generic productivity companion; the brief's "daily companion" framing is how staff use the hub.
 2. INR and Indian numbering everywhere; the reference layout follows the supplied visual direction.

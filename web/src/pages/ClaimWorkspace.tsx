@@ -384,12 +384,13 @@ export default function ClaimWorkspace() {
                               <Badge tone={doc.status === 'ACCEPTED' ? 'green' : doc.status === 'REJECTED' ? 'rose' : 'amber'}>{titleCase(doc.status)}</Badge>
                             </div>
                             <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted">
-                              <span>{doc.artifact}</span>
-                              <span>{doc.sizeKb} KB</span>
-                              <span>Uploaded by {doc.uploadedBy}</span>
-                              <span>OCR {Math.round(doc.ocrConfidence * 100)}%</span>
-                              {doc.forensicRisk !== 'Low' && <span className="text-rose-600">Forensics {doc.forensicRisk}</span>}
+                              {doc.artifact && <span>{doc.artifact}</span>}
+                              {typeof doc.sizeKb === 'number' && <span>{doc.sizeKb} KB</span>}
+                              {doc.uploadedBy && <span>Uploaded by {doc.uploadedBy}</span>}
+                              {typeof doc.ocrConfidence === 'number' && <span>OCR {Math.round(doc.ocrConfidence * 100)}%</span>}
+                              {doc.forensicRisk && doc.forensicRisk !== 'Low' && <span className="text-rose-600">Forensics {doc.forensicRisk}</span>}
                               {doc.relevance === 'UNRELATED' && <span className="text-amber-600">Non-claim document</span>}
+                              {!doc.artifact && <span>Content restricted to your role</span>}
                             </div>
                             {doc.reviewNote && <p className="mt-1.5 text-[11.5px] text-muted">{doc.reviewNote}</p>}
                           </div>
@@ -567,7 +568,9 @@ export default function ClaimWorkspace() {
                       <h3 className="text-[12px] font-semibold uppercase tracking-wide text-muted">Payee</h3>
                       <Badge tone={claim.payee.verified ? 'green' : 'amber'}>{claim.payee.verified ? 'Verified' : 'Unverified'}</Badge>
                     </div>
-                    <div className="mt-2 text-[12.5px]">{claim.payee.name} · {claim.payee.bankMasked}</div>
+                    <div className="mt-2 text-[12.5px]">
+                      {[claim.payee.name, claim.payee.bankMasked].filter(Boolean).join(' · ') || 'Payee details are restricted for your role.'}
+                    </div>
                     <div className="text-[11px] text-muted">Verified by {claim.payee.verifiedBy ?? '—'}</div>
                     {!claim.payee.verified && can('payee:verify') && (
                       <button

@@ -151,19 +151,21 @@ export interface Task {
   claim?: ClaimSummary | null;
 }
 
+// Roles with a headers-only scope (Data Engineer) receive a reduced document
+// row, so everything beyond identity and status is optional here.
 export interface DocumentRow {
   id: string;
   name: string;
-  artifact: string;
-  sizeKb: number;
   status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
-  uploadedBy: string;
-  uploadedAt: string;
-  forensicRisk: 'High' | 'Medium' | 'Low';
-  ocrConfidence: number;
-  relevance: 'RELEVANT' | 'UNRELATED';
-  unreadable: boolean;
-  reviewNote: string | null;
+  artifact?: string;
+  sizeKb?: number;
+  uploadedBy?: string;
+  uploadedAt?: string;
+  forensicRisk?: 'High' | 'Medium' | 'Low';
+  ocrConfidence?: number;
+  relevance?: 'RELEVANT' | 'UNRELATED';
+  unreadable?: boolean;
+  reviewNote?: string | null;
 }
 
 export interface Artifact {
@@ -275,7 +277,7 @@ export interface ClaimDetail {
   adjusterId: string | null;
   coverage: { outcome: string; clauses: string[]; checks: { check: string; result: string }[]; checkedAt: string | null; by: string | null; confidence?: number };
   intakeChecklist: Record<string, boolean>;
-  payee: { name: string; bankMasked: string; verified: boolean; verifiedBy: string | null; changedBy: string | null };
+  payee: { name?: string; bankMasked?: string; verified: boolean; verifiedBy?: string | null; changedBy?: string | null };
   artifacts: Artifact[];
   documents: DocumentRow[];
   evaluation: Evaluation;
