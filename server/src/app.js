@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { env } from './env.js';
 import { api } from './routes.js';
 import { normaliseError, recordError } from './errors.js';
+import { persist } from './db.js';
+import { getDb } from './store.js';
 
 /**
  * One app factory shared by the long-running API (src/index.js) and the
@@ -33,6 +35,26 @@ export function createApp({ serveSpa = false, staticDir = null } = {}) {
   app.use((req, res, next) => {
     req.id = req.header('X-Request-Id') ?? randomUUID();
     res.setHeader('X-Request-Id', req.id);
+    next();
+  });
+
+  // Every mutation is flushed to PostgreSQL before the response leaves, so a
+  // serverless instance cannot be frozen mid-write. Failures are logged and the
+  // response still goes out: a write problem must not hide the real result.
+  app.use('/api', (req, res, next) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+    const send = res.json.bind(res);
+    let flushed = false;
+    res.json = (payload) => {
+      if (flushed || res.statusCode >= 500) return send(payload);
+      flushed = true;
+      const state = getDb();
+      if (!state) return send(payload);
+      persist(state)
+        .catch((error) => console.error(`[${req.id}] persistence failed:`, error.message))
+        .finally(() => send(payload));
+      return res;
+    };
     next();
   });
 

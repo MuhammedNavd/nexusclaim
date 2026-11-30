@@ -5,9 +5,11 @@
  * collections for Neon PostgreSQL (see docs/ARCHITECTURE.md §Data). Seeded
  * data is deterministic so demos, screenshots and reviews are reproducible.
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { hashPassword } from './auth.js';
+import { env } from './env.js';
 import { seededVerification } from './documents.js';
+import { SEED_VERSION, databaseEnabled, ensureSchema, getMeta, loadState, saveState, setMeta, withMigrationLock } from './db.js';
 
 const DAY = 864e5;
 const now = () => Date.now();
@@ -177,6 +179,7 @@ export async function seedStore() {
         ADJUSTER: { personal: 15000, commercial: 30000 },
         OPS_MANAGER: { personal: 250000, commercial: 1000000 },
         PAYMENT_OPERATOR: { personal: 10000, commercial: 25000 },
+        SUPER_ADMIN: { personal: 1000000000, commercial: 1000000000 },
       },
       segments: {
         personal: {
@@ -212,6 +215,10 @@ export async function seedStore() {
       mfa: false,
     });
   });
+
+  // Platform owner: every screen, feature and role. The password comes from
+  // ADMIN_INITIAL_PASSWORD, or is generated once and printed to the server log.
+  db.users.push(await superAdminUser());
 
   const clients = [];
   for (let i = 0; i < 32; i += 1) {
@@ -551,10 +558,85 @@ export async function seedStore() {
   return db;
 }
 
+/** The owner account, created once and reused on every boot that needs it. */
+async function superAdminUser() {
+  const password = env.adminPassword || randomBytes(18).toString('base64url');
+  if (!env.adminPassword) {
+    console.warn(`[seed] SUPER_ADMIN "${env.adminUsername}" created with this one-time password: ${password}`);
+    console.warn('[seed] Set ADMIN_INITIAL_PASSWORD to choose it yourself.');
+  }
+  return {
+    id: randomUUID(),
+    username: env.adminUsername.toLowerCase(),
+    email: env.adminEmail.toLowerCase(),
+    name: env.adminName,
+    role: 'SUPER_ADMIN',
+    title: 'Super Admin · all screens, roles and features',
+    passwordHash: await hashPassword(password),
+    active: true,
+    city: null,
+    phoneEnc: null,
+    createdAt: iso(daysAgo(1)),
+    lastLoginAt: null,
+    mfa: false,
+    authority: null,
+    requestedRole: null,
+    mustChangePassword: false,
+  };
+}
+
+/** Adds the owner account to an existing dataset (idempotent). */
+export async function ensureSuperAdmin(target) {
+  const exists = target.users.some(
+    (u) => (u.username && u.username.toLowerCase() === env.adminUsername.toLowerCase())
+      || u.email.toLowerCase() === env.adminEmail.toLowerCase(),
+  );
+  if (exists) return false;
+  target.users.push(await superAdminUser());
+  return true;
+}
+
 export let db = null;
+export let storageMode = 'memory';
 
 export async function initStore() {
-  db = await seedStore();
+  if (!databaseEnabled()) {
+    db = await seedStore();
+    storageMode = 'memory';
+    console.warn('[store] DATABASE_URL is not set — using the in-memory reference store (state resets on restart).');
+    return db;
+  }
+
+  await ensureSchema();
+  let changed = false;
+
+  // Held while checking and seeding so two instances cannot seed at once.
+  await withMigrationLock(async () => {
+    const seeded = await getMeta('seed_version');
+    if (!seeded) {
+      console.log('[store] empty database — seeding the reference dataset');
+      db = await seedStore();
+      await saveState(db, { force: true });
+      await setMeta('seed_version', SEED_VERSION);
+    } else {
+      db = await loadState();
+      changed = await ensureSuperAdmin(db);
+    }
+  });
+
+  if (!db.config) {
+    db.config = (await seedStore()).config;
+    changed = true;
+  }
+  const limits = db.config.authorityLimits ?? (db.config.authorityLimits = {});
+  if (!limits.SUPER_ADMIN) {
+    limits.SUPER_ADMIN = { personal: 1_000_000_000, commercial: 1_000_000_000 };
+    changed = true;
+  }
+  if (changed) await saveState(db);
+
+  storageMode = 'postgres';
+  console.log(`[store] Neon PostgreSQL: ${db.claims.length} claims, ${db.users.length} accounts, ${db.auditLogs.length} audit rows`);
   return db;
 }
 

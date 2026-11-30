@@ -2,12 +2,12 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell, ChevronDown, CreditCard, FolderOpen, Gauge, Inbox, LayoutDashboard, LogOut, Menu, Search,
-  Settings2, ShieldCheck, Sparkles, Users, X, CheckSquare, Home, BarChart3,
+  Settings2, ShieldCheck, Sparkles, Users, X, CheckSquare, Home, BarChart3, KeyRound,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useSession } from '../lib/session';
-import { Api } from '../lib/api';
-import { Avatar, Badge } from './ui';
+import { Api, ApiError } from '../lib/api';
+import { Avatar, Badge, Field, Modal, Notice } from './ui';
 import { relative } from '../lib/format';
 
 interface NavItem {
@@ -51,6 +51,7 @@ const NAV: { group: string | null; items: NavItem[] }[] = [
 ];
 
 const ROLE_SHORT: Record<string, string> = {
+  SUPER_ADMIN: 'Super admin',
   CLAIMS_OPS_MANAGER: 'Claims ops',
   OPS_MANAGER: 'Claims manager',
   ADJUSTER: 'Adjuster',
@@ -81,6 +82,10 @@ export function Shell({ children }: { children: ReactNode }) {
   const [bell, setBell] = useState(false);
   const [notifications, setNotifications] = useState<{ id: string; title: string; body: string; read: boolean; at: string }[]>([]);
   const [search, setSearch] = useState('');
+  const [pwdOpen, setPwdOpen] = useState(false);
+  const [pwd, setPwd] = useState({ current: '', next: '', confirm: '' });
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdFeedback, setPwdFeedback] = useState<{ tone: 'green' | 'rose'; text: string } | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -104,6 +109,25 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [location.pathname, refreshNotifications]);
 
   const unread = notifications.filter((n) => !n.read).length;
+
+  const submitPassword = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setPwdFeedback(null);
+    if (pwd.next !== pwd.confirm) {
+      setPwdFeedback({ tone: 'rose', text: 'The two new passwords do not match' });
+      return;
+    }
+    setPwdBusy(true);
+    try {
+      await Api.changePassword(pwd.current, pwd.next);
+      setPwdFeedback({ tone: 'green', text: 'Password changed. Use the new one the next time you sign in.' });
+      setPwd({ current: '', next: '', confirm: '' });
+    } catch (err) {
+      setPwdFeedback({ tone: 'rose', text: err instanceof ApiError ? err.message : 'Could not change the password' });
+    } finally {
+      setPwdBusy(false);
+    }
+  };
 
   const submitSearch = (event: React.FormEvent) => {
     event.preventDefault();
@@ -176,8 +200,15 @@ export function Shell({ children }: { children: ReactNode }) {
         </p>
         <button
           type="button"
-          onClick={() => void logout()}
+          onClick={() => { setPwdFeedback(null); setPwdOpen(true); }}
           className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-[11.5px] font-semibold text-white/85 hover:bg-white/15"
+        >
+          <KeyRound size={13} /> Change password
+        </button>
+        <button
+          type="button"
+          onClick={() => void logout()}
+          className="mt-1.5 flex w-full items-center justify-center gap-2 rounded-xl bg-white/5 px-3 py-2 text-[11.5px] font-semibold text-white/75 hover:bg-white/10"
         >
           <LogOut size={13} /> Sign out
         </button>
@@ -284,6 +315,30 @@ export function Shell({ children }: { children: ReactNode }) {
         <main className="mx-auto w-full max-w-[1320px] px-4 pb-24 pt-6 sm:px-6 lg:pb-10">{children}</main>
       </div>
 
+      <Modal
+        open={pwdOpen}
+        onClose={() => setPwdOpen(false)}
+        title="Change password"
+        description={`Signed in as ${user?.email ?? ''}. Staff should rotate the temporary password they were given.`}
+      >
+        {pwdFeedback && <Notice tone={pwdFeedback.tone} onClose={() => setPwdFeedback(null)}>{pwdFeedback.text}</Notice>}
+        <form onSubmit={submitPassword} className="space-y-3.5">
+          <Field label="Current password">
+            <input className="input" type="password" autoComplete="current-password" value={pwd.current} onChange={(e) => setPwd({ ...pwd, current: e.target.value })} required />
+          </Field>
+          <Field label="New password" hint="At least 10 characters.">
+            <input className="input" type="password" autoComplete="new-password" minLength={10} value={pwd.next} onChange={(e) => setPwd({ ...pwd, next: e.target.value })} required />
+          </Field>
+          <Field label="Confirm new password">
+            <input className="input" type="password" autoComplete="new-password" minLength={10} value={pwd.confirm} onChange={(e) => setPwd({ ...pwd, confirm: e.target.value })} required />
+          </Field>
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" className="btn-ghost" onClick={() => setPwdOpen(false)}>Cancel</button>
+            <button type="submit" className="btn-primary" disabled={pwdBusy}>{pwdBusy ? 'Saving…' : 'Update password'}</button>
+          </div>
+        </form>
+      </Modal>
+
       {/* Mobile bottom nav */}
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white/95 px-2 pb-[max(env(safe-area-inset-bottom),8px)] pt-2 backdrop-blur lg:hidden">
         <div className="flex items-stretch justify-around">
@@ -319,6 +374,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
 export function RolePill({ role }: { role: string }) {
   const map: Record<string, string> = {
+    SUPER_ADMIN: 'Super Admin',
     CLAIMS_OPS_MANAGER: 'Claims Ops',
     OPS_MANAGER: 'Claims Manager',
     ADJUSTER: 'Adjuster',

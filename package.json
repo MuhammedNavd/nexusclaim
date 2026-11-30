@@ -14,6 +14,8 @@
     "build": "npm --workspace web run build",
     "start": "npm --workspace server run start",
     "smoke": "node scripts/smoke.mjs",
+    "db:init": "node --env-file-if-exists=server/.env scripts/db.mjs",
+    "db:inspect": "node --env-file-if-exists=server/.env scripts/db.mjs",
     "check": "npm --workspace web run typecheck && npm --workspace server run check"
   },
   "devDependencies": {

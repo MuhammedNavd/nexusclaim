@@ -1,11 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Api, session, type User } from './api';
+import { Api, session, type RegisterInput, type RegisterResult, type User } from './api';
 
 interface SessionValue {
   user: User | null;
   permissions: string[];
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
+  register: (input: RegisterInput) => Promise<RegisterResult>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
   can: (permission: string) => boolean;
@@ -59,6 +60,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return result.user;
   }, []);
 
+  const register = useCallback(async (input: RegisterInput) => {
+    const result = await Api.register(input);
+    // A policyholder is signed in immediately; a staff request waits for approval.
+    if (!result.pending) {
+      session.set(result.token);
+      setUser(result.user);
+      setPermissions(result.permissions);
+    }
+    return result;
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       await Api.logout();
@@ -73,8 +85,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const can = useCallback((permission: string) => permissions.includes(permission), [permissions]);
 
   const value = useMemo(
-    () => ({ user, permissions, loading, login, logout, refresh, can }),
-    [user, permissions, loading, login, logout, refresh, can],
+    () => ({ user, permissions, loading, login, register, logout, refresh, can }),
+    [user, permissions, loading, login, register, logout, refresh, can],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

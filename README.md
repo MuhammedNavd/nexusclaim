@@ -36,12 +36,16 @@ Open **http://127.0.0.1:5173** and sign in with any demo account (password `Nexu
 
 ## 2. Quick start
 
-**Prerequisites:** Node.js ≥ 20.19 (tested on 22.17). No database, no API keys.
+**Prerequisites:** Node.js ≥ 20.19 (tested on 22.17). No API keys. A Neon connection string is optional: with `DATABASE_URL` the API persists to PostgreSQL, without it the in-memory reference store is used.
 
 ```bash
 npm install
-npm run dev
+cp .env.example server/.env   # then fill DATABASE_URL (and the admin account)
+npm run db:init               # create schema `nexusclaim`, tables, views and seed
+npm run dev                   # API on :8787, web on :5173
 ```
+
+`npm run db:init` is idempotent and prints the full table/view inventory with row counts; `npm run db:inspect` prints the same report without changing anything.
 
 | Command | What it does |
 | --- | --- |
@@ -52,7 +56,23 @@ npm run dev
 | `npm run check` | Web typecheck + API syntax check |
 | `npm run smoke` | 14 API contract checks against a running API |
 
-The store is deterministic and in-memory: restarting the API resets every claim, task and audit entry. That is intentional for a demo; production persistence is phase 0 of the plan.
+**Storage.** With `DATABASE_URL` set, every mutation is written through to Neon PostgreSQL in schema `nexusclaim` before the response is sent, and a cold start (local restart or Vercel instance) reloads the graph from the database instead of reseeding it. Without `DATABASE_URL` the API falls back to the deterministic in-memory store, which resets on restart; that is the zero-setup demo mode.
+
+| Table | Holds |
+| --- | --- |
+| `users` | staff and policyholders, role, scrypt hash, status, requested role |
+| `policies` | policy book with sum insured, utilisation and deductibles |
+| `claims` | the claim header plus JSONB `coverage`, `payee`, `evaluation`, `reserve`, `compliance`, `approvals`, `blocks`, `timeline`, `notes` |
+| `claim_artifacts` | required documents per claim and their acceptance state |
+| `documents`, `document_blobs` | document metadata, SHA-256, verification result and the uploaded bytes |
+| `agent_runs` | every Beacon suggestion with confidence and the human decision |
+| `tasks`, `notifications` | work queues and the notification fan-out |
+| `consents` | purpose-bound consent per customer |
+| `audit_logs` | append-only hash chain (`prev_hash` → `hash`) |
+| `autopilot_actions`, `integration_*` | Auto-Pilot history and integration runs/cross-references/precedence |
+| `app_config`, `app_meta`, `idempotency_keys` | runtime config, seed version, FNOL idempotency |
+
+Reporting views: `v_claims_overview`, `v_queue_snapshot`, `v_document_verification`, `v_user_access`, `v_audit_recent`.
 
 **Configuration** is read only from `server/src/env.js`. Copy `.env.example` to `server/.env` for local values; with no `.env` the server generates ephemeral development secrets and warns (sessions reset on restart). Nothing secret is ever committed.
 
@@ -60,6 +80,7 @@ The store is deterministic and in-memory: restarting the API resets every claim,
 
 | Role | Name | Email | What they can do |
 | --- | --- | --- | --- |
+| Super Admin | Naveed | `naveed@ideassion.com` (username `naveeduuu`) | every screen, feature and role: all claims, compliance, admin, payments, reports, portal; performs any workflow step |
 | Claims Ops Manager | Aisha Rahman | `aisha.rahman@harborpoint.example` | FNOL, coverage, payee, routing, document exception view |
 | Claims Manager | Daniel Okafor | `daniel.okafor@harborpoint.example` | reserve review, denials, settlement approval, closure, audit, config approval |
 | Adjuster | Priya Nair | `priya.nair@harborpoint.example` | investigation, evaluation, reserve, settlement within limit, closure request |
@@ -70,7 +91,21 @@ The store is deterministic and in-memory: restarting the API resets every claim,
 | Data Engineer | Ravi Menon | `ravi.menon@harborpoint.example` | integration runs, cross-references, precedence (headers only) |
 | Policyholder | Aditi Kapoor | `aditi.kapoor.0@example.com` | file claim, upload, requests, payments, consent |
 
-Password for every demo account: **`Nexus@2026`**. The login screen lists them; clicking one fills the form.
+Password for every demo account: **`Nexus@2026`**. The login screen lists them; clicking one fills the form. In development the API serves that directory; production disables it.
+
+The owner account never ships with a password in the repository: it is seeded once from `ADMIN_INITIAL_PASSWORD` (or a one-time password printed in the server log when the variable is absent). Sign in with the username **`naveeduuu`** or the configured email, then use **Change password** in the sidebar to set your own. Staff can also reset a colleague's password from Administration → Users.
+
+### 2.1 Create an account, sign in, get a role
+
+The login screen has two tabs: **Sign in** and **Create account**. The identifier field accepts either an email address or a username.
+
+| Who | What happens |
+| --- | --- |
+| Policyholder | `POST /auth/register` with `accountType: CLIENT` creates an active account, a starter policy and the default consents, then signs them straight into the portal. |
+| Claims staff | `accountType: STAFF` plus a role creates a **disabled** account with `requestedRole`. The administrators (Super Admin, Compliance) get a notification; the account cannot sign in (`403 ACCOUNT_PENDING`) until someone approves it in **Administration → Users**, choosing the final role. No one can grant themselves claims access. |
+| Administrator | **Administration → Users → Add user** provisions an enabled staff account (any role, including Super Admin) with a temporary password. Every change is written to the audit trail. |
+
+Passwords are scrypt-hashed, minimum 10 characters, and can be changed at any time from **Change password** in the sidebar (`POST /auth/password`, current password required).
 
 ---
 
@@ -281,7 +316,7 @@ Prove it: open any claim URL with a made-up id (`/#/claims/missing-claim-id` equ
 - Zod validates every body and query; passwords use scrypt; bank details and contacts use AES-256-GCM helpers.
 - Full contract: [`docs/openapi.yaml`](docs/openapi.yaml). Health: `GET /api/health`.
 
-**Data.** The reference build keeps 32 policyholders, 26 claims across all 18 statuses, 50-table-equivalent entities in memory. Production schema, RLS, triggers, partitioning and retention are specified in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §4 and migrated in phase 0 of the plan.
+**Data.** 32 policyholders, 26 claims across all 18 statuses, documents, tasks, consents and the audit chain are seeded deterministically into PostgreSQL schema `nexusclaim` on the first `npm run db:init`. The API reads that graph once per instance and writes changed rows back in a single transaction after each mutation (audit rows are append-only); a cold start reloads instead of reseeding. Row-level security policies, triggers and partitioning are still specified-only in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §4.
 
 ---
 
@@ -313,7 +348,7 @@ MVP runs on **$0/month** free-forever tiers (domain excluded): Vercel Hobby, Neo
 
 **Working now:** sign-in and RBAC across 8 staff roles + client; guarded workflow with reasons and hold/resume; claim workspace end to end; document accept/reject, waiver and upload metadata; evaluation, reserve routing and review; settlement approval; compliance clear/hold; payee verification; simulated payment, retry, reconcile; closure with reserve release; Beacon agents with apply/discard; Auto-Pilot sweep with guardrails; queues, tasks, automation console, payments register; customers and DSR export; audit chain with verification; admin users/permissions/config/integrations; reports; policyholder portal with FNOL, uploads and consent.
 
-**Deliberately not built (documented in the plan):** PostgreSQL/RLS/triggers (reference store is in-memory), real file storage and malware scanning, SSO/MFA, real email/SMS/push, a live payment portal, PWA/offline, managed OCR, OpenTelemetry, load/pen/accessibility testing. The seed resets on restart. Treat this as an executable specification and UX reference, not a system holding real claims.
+**Deliberately not built (documented in the plan):** PostgreSQL RLS policies/triggers (the schema and write-through persistence exist), object storage for document bytes (they live in `document_blobs`), malware scanning, SSO/MFA, real email/SMS/push, a live payment portal, PWA/offline, managed OCR, OpenTelemetry, load/pen/accessibility testing. Treat this as an executable specification and UX reference, not a system holding real claims.
 
 **Verification performed:** `npm run check` (TypeScript + API syntax) passes; `npm run build` passes; `npm run smoke` passes 14/14 against a running API (auth, wrong password, unauthenticated access, dashboard aggregates, claim scoping, workspace payload, illegal transition 422, RBAC 403, client isolation, Auto-Pilot sweep, audit chain, audit permission).
 
@@ -345,10 +380,14 @@ The `--include=dev` flag is required, not cosmetic: with `NODE_ENV=production` s
 | `FIELD_ENCRYPTION_KEY` | a second independent random value, same length |
 | `APP_ORIGIN` | the deployment origin, e.g. `https://nexusclaim.vercel.app` |
 | `AI_PROVIDER` | `beacon` (optional; the default) |
+| `DATABASE_URL` | Neon pooled connection string for the `neondb` database; tables live in schema `nexusclaim` |
+| `ADMIN_USERNAME` | `naveeduuu` (optional; the default) |
+| `ADMIN_EMAIL` | the owner's email; used for sign-in and as the seeded admin address |
+| `ADMIN_INITIAL_PASSWORD` | one-time password for the seeded Super Admin (rotate it after the first sign-in) |
 
 The API refuses to start in production without the two secrets — that is deliberate. `APP_ORIGIN` only governs cross-origin calls; the SPA calls its own origin, so a wrong value does not break the demo.
 
-**Read this before sharing the link:** serverless functions are stateless. Each cold start reseeds the in-memory store, so **reads, sign-in and the whole UI work, but a state change may not survive the next request** if it lands on a different instance. Treat the Vercel URL as a UI/UX demo, not a system of record. The fix is the phase-0 Postgres/RLS work in [`docs/IMPLEMENTATION-PLAN.md`](docs/IMPLEMENTATION-PLAN.md), after which the same deployment holds real state.
+**State survives cold starts** because every mutation is flushed to Neon before the response leaves. Two instances that change the *same* claim at the same instant are serialised by an advisory lock but resolve last-write-wins; that is acceptable for a shared demo, and a real deployment would add row-level locking (`SELECT … FOR UPDATE`) plus RLS from [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §4.
 
 ---
 
@@ -367,6 +406,7 @@ The API refuses to start in production without the two secrets — that is delib
 │       ├── beacon.js         8 agents + Auto-Pilot + summary
 │       ├── store.js          deterministic seed + audit chain
 │       ├── auth.js           scrypt, JWT, AES-GCM field encryption
+│       ├── db.js             Neon PostgreSQL: schema, load, write-through diff
 │       └── env.js            validated configuration, no secrets in code
 ├── web/                      React 19 + Vite + Tailwind 4 SPA
 │   └── src/
@@ -380,6 +420,7 @@ The API refuses to start in production without the two secrets — that is delib
 ├── docs/                     architecture, PRD analysis, compliance,
 │                             secrets, cost, plan, code review, OpenAPI
 ├── scripts/smoke.mjs         API contract smoke check
+├── scripts/db.mjs            schema + seed provisioning report (`npm run db:init`)
 └── .env.example              variable names only — no values
 ```
 

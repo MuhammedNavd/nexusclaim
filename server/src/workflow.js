@@ -37,7 +37,10 @@ export const OPEN_STATUSES = Object.keys(STATUS).filter(
   (s) => !['DRAFT', 'CLOSED', 'REJECTED', 'PAID'].includes(s),
 );
 
-const STAFF_ADVANCE = ['CLAIMS_OPS_MANAGER', 'OPS_MANAGER', 'ADJUSTER', 'DOCUMENT_REVIEWER', 'PAYMENT_OPERATOR', 'COMPLIANCE'];
+const STAFF_ADVANCE = ['CLAIMS_OPS_MANAGER', 'OPS_MANAGER', 'ADJUSTER', 'DOCUMENT_REVIEWER', 'PAYMENT_OPERATOR', 'COMPLIANCE', 'SUPER_ADMIN'];
+
+/** The platform owner performs any step; everyone else must be named in the row. */
+const roleAllowed = (roles, role) => role === 'SUPER_ADMIN' || roles.includes(role);
 
 /** Guard helpers — every returning string blocks the transition with that reason. */
 const g = {
@@ -111,7 +114,7 @@ export function availableTransitions(claim, user) {
     .filter((t) => t.to !== 'ON_HOLD')
     .map((t) => {
       const reasons = t.guards ? t.guards.map((fn) => fn(claim)).filter(Boolean) : [];
-      const roleOk = t.roles.includes(user.role);
+      const roleOk = roleAllowed(t.roles, user.role);
       return {
         to: t.to,
         label: t.label,
@@ -152,7 +155,7 @@ export function applyTransition(claim, to, user, reason) {
   } else {
     const t = TRANSITIONS.find((x) => x.to === to && x.from.includes(from));
     if (!t) throw reject(`Transition ${from} → ${to} is not permitted`);
-    if (!t.roles.includes(user.role)) throw reject(`Your role cannot perform ${t.label}`);
+    if (!roleAllowed(t.roles, user.role)) throw reject(`Your role cannot perform ${t.label}`);
     if (t.requiresReason && !reason) throw reject('A reason is required for this transition');
     const blocked = (t.guards ?? []).map((fn) => fn(claim)).filter(Boolean);
     if (blocked.length) throw reject(blocked[0]);

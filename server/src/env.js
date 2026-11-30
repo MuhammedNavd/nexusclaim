@@ -32,5 +32,15 @@ export const env = {
   autopilotEnabled: (process.env.AI_AUTOPILOT_ENABLED ?? 'true') === 'true',
   autopilotMaxLoss: Number(process.env.AI_AUTOPILOT_STP_MAX_LOSS ?? 25000),
   mailAdapter: process.env.MAIL_ADAPTER ?? 'console',
+  // Data layer. With DATABASE_URL set, every mutation is written to Neon
+  // PostgreSQL (schema `nexusclaim`); without it the API falls back to the
+  // in-memory reference store so `npm run dev` needs no account.
   databaseUrl: process.env.DATABASE_URL ?? '',
+  databaseSsl: (process.env.DB_SSL ?? 'true') !== 'false',
+  // Platform owner account, seeded once. ADMIN_INITIAL_PASSWORD is injected at
+  // deploy time; when absent a random one is generated and logged.
+  adminUsername: process.env.ADMIN_USERNAME ?? 'naveeduuu',
+  adminEmail: process.env.ADMIN_EMAIL ?? 'naveed@ideassion.com',
+  adminName: process.env.ADMIN_NAME ?? 'Naveed · Super Admin',
+  adminPassword: process.env.ADMIN_INITIAL_PASSWORD ?? '',
 };

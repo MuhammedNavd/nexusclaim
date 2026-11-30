@@ -12,8 +12,12 @@ export const ROLES = {
   DATA_ENGINEER: { short: 'DE', label: 'Data Engineer', scope: 'headers' },
   COMPLIANCE: { short: 'CS', label: 'Compliance & Security', scope: 'all' },
   CLIENT: { short: 'CL', label: 'Client / Policyholder', scope: 'own' },
+  SUPER_ADMIN: { short: 'SA', label: 'Super Admin', scope: 'all' },
   SYSTEM: { short: 'SYS', label: 'System', scope: 'none' },
 };
+
+/** The platform owner role: every screen, feature and role, on every claim. */
+export const SUPER_ADMIN = 'SUPER_ADMIN';
 
 const P = (label, roles, group) => ({ label, roles, group });
 
@@ -53,18 +57,21 @@ export const PERMISSIONS = {
 };
 
 export function permissionsFor(role) {
+  if (role === SUPER_ADMIN) return Object.keys(PERMISSIONS);
   return Object.entries(PERMISSIONS)
     .filter(([, p]) => p.roles.includes(role))
     .map(([key]) => key);
 }
 
 export function can(role, permission) {
+  if (role === SUPER_ADMIN) return true;
   return Boolean(PERMISSIONS[permission]?.roles.includes(role));
 }
 
 /** Claim-level visibility, mirroring the PostgreSQL RLS policies. */
 export function canSeeClaim(user, claim) {
   if (!user || !claim) return false;
+  if (user.role === SUPER_ADMIN) return true;
   if (user.role === 'CLIENT') return claim.clientId === user.id;
   if (user.role === 'ADJUSTER') return claim.adjusterId === user.id;
   if (user.role === 'DATA_ENGINEER') return true; // headers only, masked in serializers

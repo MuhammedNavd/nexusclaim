@@ -7,8 +7,9 @@ import { getDb, appendAudit } from './store.js';
 import { can, canSeeClaim, permissionsFor, ROLES, PERMISSIONS, separationOfDuties } from './rbac.js';
 import { STATUS, STAGES, availableTransitions, applyTransition, stageProgress } from './workflow.js';
 import { runAgent, agentCatalogue, autopilotSweep, autopilotSummary } from './beacon.js';
-import { bearer, verifyToken, issueToken, verifyPassword } from './auth.js';
+import { bearer, verifyToken, issueToken, verifyPassword, hashPassword } from './auth.js';
 import { recentErrors, errorStats, recordError } from './errors.js';
+import { databaseEnabled, databaseStats } from './db.js';
 import { analyseDocument, MAX_DOCUMENT_BYTES, renderDemoDocument } from './documents.js';
 
 export const api = Router();
@@ -73,10 +74,15 @@ const requirePermission = (permission) => (req, _res, next) =>
   can(req.user.role, permission) ? next() : next(fail(403, 'FORBIDDEN', `Missing permission: ${permission}`));
 
 const publicUser = (u) => ({
-  id: u.id, name: u.name, email: u.email, role: u.role, title: u.title,
+  id: u.id, name: u.name, email: u.email, username: u.username ?? null, role: u.role, title: u.title,
   active: u.active, city: u.city ?? null, mfa: u.mfa ?? false,
   lastLoginAt: u.lastLoginAt ?? null, authority: u.authority ?? null,
+  requestedRole: u.requestedRole ?? null,
+  pending: Boolean(u.requestedRole) && !u.active,
 });
+
+/** Staff roles that can be requested at sign-up or provisioned by an admin. */
+const STAFF_ROLES = Object.keys(ROLES).filter((role) => !['CLIENT', 'SYSTEM', 'SUPER_ADMIN'].includes(role));
 
 const actors = (claimId) => db().users.filter((u) => u.role !== 'CLIENT');
 
@@ -148,6 +154,7 @@ const AGENT_PERMISSIONS = {
   COMPLIANCE: ['claim-summarizer'],
   CLIENT: [],
   DATA_ENGINEER: [],
+  SUPER_ADMIN: agentCatalogue().map((agent) => agent.key),
 };
 
 function findClaim(id, user) {
@@ -166,14 +173,29 @@ const loginLimiter = rateLimit({
   message: { error: { code: 'RATE_LIMITED', message: 'Too many sign-in attempts. Try again in a few minutes.' } },
 });
 
+/** Sign in with an email address or a username — both are unique. */
+function findAccount(identifier) {
+  const value = String(identifier ?? '').trim().toLowerCase();
+  if (!value) return null;
+  return db().users.find(
+    (u) => u.email.toLowerCase() === value || (u.username && u.username.toLowerCase() === value),
+  ) ?? null;
+}
+
 api.post('/auth/login', loginLimiter, async (req, res, next) => {
   try {
-    const body = z.object({ email: z.string().email(), password: z.string().min(6) }).parse(req.body);
-    const user = db().users.find((u) => u.email.toLowerCase() === body.email.toLowerCase());
+    const body = z.object({
+      email: z.string().trim().min(3).max(160),
+      password: z.string().min(1).max(200),
+    }).parse(req.body);
+    const user = findAccount(body.email);
     const ok = user && user.active && (await verifyPassword(body.password, user.passwordHash));
     if (!ok) {
       appendAudit(db(), { actor: body.email, actorType: 'USER', action: 'LOGIN_FAILED', entity: 'auth', requestId: req.id });
-      throw fail(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect');
+      if (user && !user.active && user.requestedRole) {
+        throw fail(403, 'ACCOUNT_PENDING', `Your ${ROLES[user.requestedRole]?.label ?? 'staff'} account is waiting for administrator approval`);
+      }
+      throw fail(401, 'INVALID_CREDENTIALS', 'Email, username or password is incorrect');
     }
     user.lastLoginAt = new Date().toISOString();
     appendAudit(db(), { actor: user.name, role: user.role, action: 'LOGIN', entity: 'auth', entityId: user.id, requestId: req.id });
@@ -183,6 +205,130 @@ api.post('/auth/login', loginLimiter, async (req, res, next) => {
       permissions: permissionsFor(user.role),
       expiresInHours: env.sessionTtlHours,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const registerLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: { code: 'RATE_LIMITED', message: 'Too many sign-up attempts. Try again later.' } },
+});
+
+/**
+ * Self-service account creation.
+ *
+ * Policyholders get a working account and portal immediately. Staff accounts are
+ * created disabled with the requested role and surface in Administration → Users
+ * for an administrator to approve — nobody can grant themselves claims access.
+ */
+api.post('/auth/register', registerLimiter, async (req, res, next) => {
+  try {
+    const body = z.object({
+      name: z.string().trim().min(2).max(120),
+      email: z.string().trim().email().max(160),
+      username: z.string().trim().min(3).max(40).regex(/^[a-zA-Z0-9._-]+$/).optional(),
+      password: z.string().min(10).max(200),
+      accountType: z.enum(['CLIENT', 'STAFF']).default('CLIENT'),
+      role: z.string().max(40).optional(),
+    }).parse(req.body);
+
+    const email = body.email.toLowerCase();
+    if (db().users.some((u) => u.email.toLowerCase() === email)) {
+      throw fail(409, 'EMAIL_TAKEN', 'An account with that email already exists — sign in instead');
+    }
+    const username = (body.username ?? email.split('@')[0]).toLowerCase();
+    if (db().users.some((u) => (u.username ?? '').toLowerCase() === username)) {
+      throw fail(409, 'USERNAME_TAKEN', 'That username is already taken');
+    }
+
+    const passwordHash = await hashPassword(body.password);
+    const nowIso = new Date().toISOString();
+
+    if (body.accountType === 'STAFF') {
+      const role = body.role ?? 'DOCUMENT_REVIEWER';
+      if (!STAFF_ROLES.includes(role)) throw fail(422, 'INVALID_ROLE', 'Choose a staff role');
+      const user = {
+        id: randomUUID(), username, email, name: body.name, role, title: null, passwordHash,
+        active: false, requestedRole: role, city: null, phoneEnc: null, mfa: false, authority: null,
+        createdAt: nowIso, lastLoginAt: null, mustChangePassword: false,
+      };
+      db().users.push(user);
+      notify(db().users.filter((u) => ['SUPER_ADMIN', 'COMPLIANCE'].includes(u.role)).map((u) => u.id), {
+        title: 'New staff access request',
+        body: `${user.name} asked for ${ROLES[role].label} access (${email}). Approve the account in Administration → Users.`,
+      });
+      appendAudit(db(), {
+        actor: user.name, actorType: 'USER', action: 'SIGNUP_REQUESTED', entity: 'user',
+        entityId: user.id, requestId: req.id, diff: { role, email },
+      });
+      return res.status(201).json({
+        pending: true,
+        user: publicUser(user),
+        message: `Account created. An administrator must approve ${ROLES[role].label} access before you can sign in.`,
+      });
+    }
+
+    const user = {
+      id: randomUUID(), username, email, name: body.name, role: 'CLIENT', title: 'Policyholder', passwordHash,
+      active: true, requestedRole: null, city: null, phoneEnc: null, mfa: false, authority: null,
+      createdAt: nowIso, lastLoginAt: nowIso, mustChangePassword: false,
+    };
+    db().users.push(user);
+
+    // A policy so the new account can actually file and track a claim.
+    db().policies.push({
+      id: randomUUID(), number: `POL-2026-${String(5000 + db().policies.length)}`, clientId: user.id,
+      product: 'Motor Comprehensive', segment: 'personal', claimType: 'Motor', sumInsured: 300000, used: 0,
+      status: 'ACTIVE', startDate: nowIso, endDate: new Date(Date.now() + 365 * 864e5).toISOString(),
+      deductibles: { personal: 2500, commercial: 5000 },
+    });
+
+    db().consents.push(
+      { id: randomUUID(), userId: user.id, purpose: 'claims_processing', granted: true, basis: 'contract', updatedAt: nowIso },
+      { id: randomUUID(), userId: user.id, purpose: 'fraud_prevention', granted: true, basis: 'legal_obligation', updatedAt: nowIso },
+      { id: randomUUID(), userId: user.id, purpose: 'marketing', granted: false, basis: 'consent', updatedAt: nowIso },
+    );
+
+    appendAudit(db(), {
+      actor: user.name, actorType: 'USER', action: 'ACCOUNT_CREATED', entity: 'user',
+      entityId: user.id, requestId: req.id, diff: { role: 'CLIENT' },
+    });
+    notify(db().users.filter((u) => u.role === 'CLAIMS_OPS_MANAGER').map((u) => u.id), {
+      title: 'New policyholder registered',
+      body: `${user.name} created a policyholder account (${email}).`,
+      excludeUserId: user.id,
+    });
+
+    return res.status(201).json({
+      pending: false,
+      token: await issueToken(user),
+      user: publicUser(user),
+      permissions: permissionsFor(user.role),
+      expiresInHours: env.sessionTtlHours,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+api.post('/auth/password', authenticate, async (req, res, next) => {
+  try {
+    const { currentPassword, newPassword } = z.object({
+      currentPassword: z.string().min(1).max(200),
+      newPassword: z.string().min(10).max(200),
+    }).parse(req.body);
+    if (!(await verifyPassword(currentPassword, req.user.passwordHash))) {
+      throw fail(422, 'INVALID_PASSWORD', 'Your current password is incorrect');
+    }
+    if (currentPassword === newPassword) throw fail(422, 'SAME_PASSWORD', 'Choose a password you have not used here before');
+    req.user.passwordHash = await hashPassword(newPassword);
+    req.user.mustChangePassword = false;
+    audit(req, { action: 'PASSWORD_CHANGED', entity: 'user', entityId: req.user.id });
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }
@@ -1141,20 +1287,64 @@ api.get('/admin/users', authenticate, requirePermission('users:manage'), (_req, 
   });
 });
 
-api.patch('/admin/users/:id', authenticate, requirePermission('users:manage'), (req, res, next) => {
+/** Provision a staff account directly (used by administrators). */
+api.post('/admin/users', authenticate, requirePermission('users:manage'), async (req, res, next) => {
+  try {
+    const body = z.object({
+      name: z.string().trim().min(2).max(120),
+      email: z.string().trim().email().max(160),
+      username: z.string().trim().min(3).max(40).regex(/^[a-zA-Z0-9._-]+$/).optional(),
+      role: z.string().max(40),
+      title: z.string().trim().max(120).optional(),
+      password: z.string().min(10).max(200),
+    }).parse(req.body);
+    if (!ROLES[body.role] || ['CLIENT', 'SYSTEM'].includes(body.role)) throw fail(422, 'INVALID_ROLE', 'Choose a staff role');
+    const email = body.email.toLowerCase();
+    if (db().users.some((u) => u.email.toLowerCase() === email)) throw fail(409, 'EMAIL_TAKEN', 'That email already has an account');
+    const username = (body.username ?? email.split('@')[0]).toLowerCase();
+    if (db().users.some((u) => (u.username ?? '').toLowerCase() === username)) throw fail(409, 'USERNAME_TAKEN', 'That username is already taken');
+
+    const user = {
+      id: randomUUID(), username, email, name: body.name, role: body.role, title: body.title ?? null,
+      passwordHash: await hashPassword(body.password), active: true, requestedRole: null,
+      city: null, phoneEnc: null, mfa: false, authority: null,
+      createdAt: new Date().toISOString(), lastLoginAt: null, mustChangePassword: false,
+    };
+    db().users.push(user);
+    audit(req, { action: 'USER_CREATED', entity: 'user', entityId: user.id, diff: { role: user.role, email } });
+    res.status(201).json({ user: publicUser(user) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+api.patch('/admin/users/:id', authenticate, requirePermission('users:manage'), async (req, res, next) => {
   try {
     const user = db().users.find((u) => u.id === req.params.id);
     if (!user) throw fail(404, 'NOT_FOUND', 'User not found');
-    const { active, role } = z.object({ active: z.boolean().optional(), role: z.string().optional() }).parse(req.body);
-    if (user.id === req.user.id) throw fail(409, 'SELF_EDIT', 'You cannot change your own role or status');
+    const { active, role, password } = z.object({
+      active: z.boolean().optional(),
+      role: z.string().optional(),
+      password: z.string().min(10).max(200).optional(),
+    }).parse(req.body);
+    if (user.id === req.user.id) throw fail(409, 'SELF_EDIT', 'You cannot change your own role or status here — use your account menu');
     if (role && role !== user.role) {
+      if (!ROLES[role] || role === 'SYSTEM') throw fail(422, 'INVALID_ROLE', 'Unknown role');
       if (user.role === 'CLIENT' || role === 'CLIENT') throw fail(422, 'INVALID_ROLE', 'Client and staff roles cannot be swapped');
+      const from = user.role;
       user.role = role;
-      audit(req, { action: 'ROLE_CHANGED', entity: 'user', entityId: user.id, diff: { from: user.role, to: role } });
+      user.requestedRole = null;
+      audit(req, { action: 'ROLE_CHANGED', entity: 'user', entityId: user.id, diff: { from, to: role } });
     }
     if (typeof active === 'boolean') {
       user.active = active;
+      if (active && user.requestedRole) user.requestedRole = null;
       audit(req, { action: active ? 'USER_ENABLED' : 'USER_DISABLED', entity: 'user', entityId: user.id });
+    }
+    if (password) {
+      user.passwordHash = await hashPassword(password);
+      user.mustChangePassword = true;
+      audit(req, { action: 'PASSWORD_RESET', entity: 'user', entityId: user.id });
     }
     res.json({ user: publicUser(user) });
   } catch (err) {
@@ -1247,6 +1437,7 @@ api.get('/health', (_req, res) => {
   res.json({
     status: 'ok', service: 'nexusclaim-api', version: '1.0.0',
     uptimeSeconds: Math.round(process.uptime()), provider: env.aiProvider,
+    storage: databaseEnabled() ? 'postgres' : 'memory',
     claims: db().claims.length, at: new Date().toISOString(),
   });
 });
@@ -1297,12 +1488,18 @@ api.get('/errors/recent', authenticate, requirePermission('audit:read'), (req, r
   res.json({ data: recentErrors(limit), stats: errorStats(), at: new Date().toISOString() });
 });
 
-api.get('/system', authenticate, requirePermission('users:manage'), (_req, res) => {
-  res.json({
-    node: process.version, env: env.nodeEnv, aiProvider: env.aiProvider,
-    autopilot: db().autopilot, uptimeSeconds: Math.round(process.uptime()),
-    counts: { users: db().users.length, claims: db().claims.length, tasks: db().tasks.length, auditEntries: db().auditLogs.length },
-    integrations: db().integrations.runs.length,
-    errors: errorStats(),
-  });
+api.get('/system', authenticate, requirePermission('users:manage'), async (_req, res, next) => {
+  try {
+    res.json({
+      node: process.version, env: env.nodeEnv, aiProvider: env.aiProvider,
+      autopilot: db().autopilot, uptimeSeconds: Math.round(process.uptime()),
+      counts: { users: db().users.length, claims: db().claims.length, tasks: db().tasks.length, auditEntries: db().auditLogs.length },
+      integrations: db().integrations.runs.length,
+      storage: databaseEnabled() ? 'Neon PostgreSQL · schema nexusclaim' : 'In-memory reference store',
+      database: await databaseStats().catch((error) => ({ engine: 'unavailable', error: error.message })),
+      errors: errorStats(),
+    });
+  } catch (err) {
+    next(err);
+  }
 });

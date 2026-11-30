@@ -96,12 +96,13 @@ export const http = {
 
 export type Role =
   | 'CLAIMS_OPS_MANAGER' | 'OPS_MANAGER' | 'ADJUSTER' | 'DOCUMENT_REVIEWER'
-  | 'PAYMENT_OPERATOR' | 'DATA_ENGINEER' | 'COMPLIANCE' | 'CLIENT';
+  | 'PAYMENT_OPERATOR' | 'DATA_ENGINEER' | 'COMPLIANCE' | 'CLIENT' | 'SUPER_ADMIN';
 
 export interface User {
   id: string;
   name: string;
   email: string;
+  username?: string | null;
   role: Role;
   title?: string | null;
   active: boolean;
@@ -109,7 +110,22 @@ export interface User {
   mfa?: boolean;
   lastLoginAt?: string | null;
   authority?: Record<string, number> | null;
+  requestedRole?: string | null;
+  pending?: boolean;
 }
+
+export interface RegisterInput {
+  name: string;
+  email: string;
+  username?: string;
+  password: string;
+  accountType: 'CLIENT' | 'STAFF';
+  role?: string;
+}
+
+export type RegisterResult =
+  | { pending: true; user: User; message: string }
+  | { pending: false; token: string; user: User; permissions: string[]; expiresInHours: number };
 
 export interface Sla {
   hours: number;
@@ -400,6 +416,9 @@ export const Api = {
   // auth + session
   login: (email: string, password: string) =>
     http.post<{ token: string; user: User; permissions: string[]; expiresInHours: number }>('/auth/login', { email, password }),
+  register: (body: RegisterInput) => http.post<RegisterResult>('/auth/register', body),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    http.post<{ ok: boolean }>('/auth/password', { currentPassword, newPassword }),
   logout: () => http.post<{ ok: boolean }>('/auth/logout'),
   me: () => http.get<{ user: User; permissions: string[]; role: { label: string; short: string } }>('/auth/me'),
   httpConsents: () => http.get<{ consents: { purpose: string; granted: boolean; basis?: string; updatedAt?: string }[] }>('/auth/me/consents'),
@@ -476,7 +495,9 @@ export const Api = {
   audit: (page = 1) => http.get<{ data: AuditRow[]; total: number }>(`/audit-logs?page=${page}&pageSize=40`),
   verifyAudit: () => http.get<{ valid: boolean; entries: number; firstBrokenSeq: number | null; verifiedAt: string }>('/audit-logs/verify'),
   users: () => http.get<{ data: (User & { openClaims: number })[] }>('/admin/users'),
-  updateUser: (id: string, body: { active?: boolean; role?: string }) => http.patch<{ user: User }>(`/admin/users/${id}`, body),
+  createUser: (body: { name: string; email: string; username?: string; role: string; title?: string; password: string }) =>
+    http.post<{ user: User }>('/admin/users', body),
+  updateUser: (id: string, body: { active?: boolean; role?: string; password?: string }) => http.patch<{ user: User }>(`/admin/users/${id}`, body),
   permissions: () => http.get<{ roles: Record<string, { label: string; short: string }>; permissions: Record<string, { label: string; roles: string[]; group: string }> }>('/admin/permissions'),
   segments: () => http.get<{ segments: Record<string, { slaHours: Record<string, number>; fraudReviewThreshold: number; escalationHours: number; pendingApproval: { proposedBy: string; changes: Record<string, unknown> } | null }> }>('/config/segments'),
   proposeSegment: (segment: string, body: Record<string, unknown>) => http.post<{ segment: unknown }>(`/config/segments/${segment}`, body),
