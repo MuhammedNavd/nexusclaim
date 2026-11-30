@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle, ArrowLeft, ArrowRight, Banknote, Bot, Check, CheckCircle2, ChevronRight, CircleDashed,
-  ClipboardCheck, FileText, Gavel, History, Lock, MessageSquare, ShieldAlert, Sparkles, Users, X,
+  ClipboardCheck, Eye, FileText, Gavel, History, Lock, MessageSquare, ScanText, ShieldAlert, ShieldCheck, Sparkles, Users, X,
 } from 'lucide-react';
 import {
   Api, ApiError, type AiRun, type ClaimDetail, type DocumentRow, type NextStep, type User,
@@ -11,6 +11,7 @@ import { useSession } from '../lib/session';
 import { withInlineErrors } from '../lib/report';
 import { Avatar, Badge, Card, Empty, Field, KeyValue, Modal, Notice, Progress, Spinner, Tabs } from '../components/ui';
 import { dateShort, dateTime, money, relative, slaLabel, statusTone, titleCase } from '../lib/format';
+import { readFileAsBase64 } from '../lib/files';
 
 type DialogKind = 'transition' | 'reject-doc' | 'evaluate' | 'reserve' | 'compliance-hold' | 'assign' | null;
 
@@ -35,15 +36,56 @@ export default function ClaimWorkspace() {
   const [evaluation, setEvaluation] = useState({ lossValue: 0, liabilityPercent: 90, recommendedSettlement: 0, reserve: 0, findings: '' });
   const [reserveForm, setReserveForm] = useState<{ decision: 'APPROVE' | 'RETURN' | 'MODIFY'; amount: number }>({ decision: 'APPROVE', amount: 0 });
   const [uploadArtifact, setUploadArtifact] = useState('');
+  const [viewDoc, setViewDoc] = useState<DocumentRow | null>(null);
+  const [docFile, setDocFile] = useState<{ url: string; type: string } | null>(null);
+  const [docBusy, setDocBusy] = useState(false);
+  const [docError, setDocError] = useState<string | null>(null);
+
+  const openDocument = async (doc: DocumentRow) => {
+    setViewDoc(doc);
+    setDocBusy(true);
+    setDocError(null);
+    setDocFile((previous) => {
+      if (previous) URL.revokeObjectURL(previous.url);
+      return null;
+    });
+    try {
+      setDocFile(await withInlineErrors(() => Api.documentFile(doc.id)));
+    } catch (err) {
+      setDocError(err instanceof ApiError ? err.message : 'Could not open this document');
+    } finally {
+      setDocBusy(false);
+    }
+  };
+
+  const closeDocument = () => {
+    setDocFile((previous) => {
+      if (previous) URL.revokeObjectURL(previous.url);
+      return null;
+    });
+    setViewDoc(null);
+    setDocError(null);
+  };
 
   const upload = async (file: File | null, artifactName?: string) => {
-    if (!file) return;
-    const target = artifactName ?? uploadArtifact ?? claim?.artifacts[0]?.name;
+    if (!file || !claim) return;
+    const target = artifactName ?? uploadArtifact ?? claim.artifacts[0]?.name;
     if (!target) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setToast({ tone: 'rose', message: 'Documents must be 10 MB or smaller.' });
+      return;
+    }
+    const contentBase64 = await readFileAsBase64(file).catch(() => undefined);
     await run(
       'upload',
-      () => Api.uploadDocument(claim!.id, { name: file.name, artifact: target, sizeKb: Math.max(1, Math.round(file.size / 1024) || 320) }).then((r) => r.claim),
-      `${file.name} uploaded. A reviewer checks it next; metadata only in this reference build.`,
+      () => Api.uploadDocument(claim.id, {
+        name: file.name,
+        artifact: target,
+        sizeKb: Math.max(1, Math.round(file.size / 1024) || 320),
+        contentBase64,
+        mime: file.type || undefined,
+      }).then((r) => r.claim),
+      `${file.name} uploaded — OCR and forensic checks recorded.`,
     );
   };
 
@@ -345,6 +387,12 @@ export default function ClaimWorkspace() {
 
               {tab === 'documents' && (
                 <div className="space-y-4">
+                  {claim.documents.some((doc) => doc.verification?.status === 'FRAUD') && (
+                    <Notice tone="rose">
+                      <strong>{claim.documents.filter((doc) => doc.verification?.status === 'FRAUD').length} document(s) failed forensic checks.</strong>{' '}
+                      They carry a warning icon. Escalate to Compliance before accepting or settling.
+                    </Notice>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-[12px] text-muted">PDF, JPEG, PNG and WebP · content sniffed, stored write-once, reviewed by a second person.</p>
                     <Badge tone="violet">{claim.documents.filter((doc) => doc.status === 'ACCEPTED').length} accepted</Badge>
@@ -379,10 +427,19 @@ export default function ClaimWorkspace() {
                       <div key={doc.id} className="rounded-xl border border-line p-3.5">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <FileText size={15} className="text-brand" />
+                            <div className="flex flex-wrap items-center gap-2">
+                              {doc.verification?.status === 'FRAUD'
+                                ? <AlertTriangle size={15} className="shrink-0 text-rose-600" aria-label="Fraud warning" />
+                                : doc.verification?.status === 'SUSPICIOUS'
+                                  ? <AlertTriangle size={15} className="shrink-0 text-amber-500" aria-label="Needs manual review" />
+                                  : <FileText size={15} className="shrink-0 text-brand" />}
                               <span className="truncate text-[13px] font-semibold">{doc.name}</span>
                               <Badge tone={doc.status === 'ACCEPTED' ? 'green' : doc.status === 'REJECTED' ? 'rose' : 'amber'}>{titleCase(doc.status)}</Badge>
+                              {doc.verification && doc.verification.status !== 'VERIFIED' && (
+                                <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${doc.verification.status === 'FRAUD' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700'}`}>
+                                  {doc.verification.status === 'FRAUD' ? 'Fraud signal' : 'Needs review'}
+                                </span>
+                              )}
                             </div>
                             <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted">
                               {doc.artifact && <span>{doc.artifact}</span>}
@@ -395,25 +452,34 @@ export default function ClaimWorkspace() {
                             </div>
                             {doc.reviewNote && <p className="mt-1.5 text-[11.5px] text-muted">{doc.reviewNote}</p>}
                           </div>
-                          {doc.status === 'PENDING' && can('document:review') && (
-                            <div className="flex gap-1.5">
-                              <button
-                                type="button"
-                                className="btn-ghost btn-xs"
-                                disabled={busy !== null}
-                                onClick={() => void run(`doc-${doc.id}`, () => Api.reviewDocument(doc.id, 'ACCEPT').then((r) => r.claim), `${doc.name} accepted.`)}
-                              >
-                                <Check size={12} /> Accept
-                              </button>
-                              <button
-                                type="button"
-                                className="btn-ghost btn-xs text-rose-600"
-                                onClick={() => { setRejectDoc(doc); setReason(''); setDialog('reject-doc'); }}
-                              >
-                                <X size={12} /> Reject
-                              </button>
-                            </div>
-                          )}
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              className="btn-ghost btn-xs"
+                              onClick={() => void openDocument(doc)}
+                            >
+                              <Eye size={12} /> View
+                            </button>
+                            {doc.status === 'PENDING' && can('document:review') && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn-ghost btn-xs"
+                                  disabled={busy !== null}
+                                  onClick={() => void run(`doc-${doc.id}`, () => Api.reviewDocument(doc.id, 'ACCEPT').then((r) => r.claim), `${doc.name} accepted.`)}
+                                >
+                                  <Check size={12} /> Accept
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-ghost btn-xs text-rose-600"
+                                  onClick={() => { setRejectDoc(doc); setReason(''); setDialog('reject-doc'); }}
+                                >
+                                  <X size={12} /> Reject
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -907,6 +973,108 @@ export default function ClaimWorkspace() {
         <Field label="Rejection reason">
           <textarea className="input min-h-[90px]" value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Illegible, wrong period, unrelated to the loss…" />
         </Field>
+      </Modal>
+
+      <Modal
+        open={viewDoc !== null}
+        onClose={closeDocument}
+        title={viewDoc?.name ?? 'Document'}
+        description={viewDoc ? `${viewDoc.artifact ?? 'Claim document'}${viewDoc.sha256 ? ` · SHA-256 ${viewDoc.sha256.slice(0, 12)}…` : ' · seeded record'}` : undefined}
+        wide
+        footer={<button type="button" className="btn-ghost" onClick={closeDocument}>Close</button>}
+      >
+        {viewDoc && (
+          <div className="space-y-4">
+            {viewDoc.verification ? (
+              <div
+                className={`rounded-xl border px-3.5 py-3 ${
+                  viewDoc.verification.status === 'FRAUD'
+                    ? 'border-rose-200 bg-rose-50 text-rose-800'
+                    : viewDoc.verification.status === 'SUSPICIOUS'
+                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-[13px] font-semibold">
+                  {viewDoc.verification.status === 'VERIFIED' ? <ShieldCheck size={15} /> : <AlertTriangle size={15} />}
+                  {viewDoc.verification.status === 'VERIFIED'
+                    ? 'Verified — document content agrees with the claim'
+                    : viewDoc.verification.status === 'FRAUD'
+                      ? 'Fraud warning — do not accept without investigation'
+                      : 'Suspicious — manual review required'}
+                </div>
+                <p className="mt-1 text-[11.5px] opacity-80">
+                  {viewDoc.verification.engine} · risk score {viewDoc.verification.score}/100 · OCR{' '}
+                  {Math.round(viewDoc.verification.ocr.confidence * 100)}%{viewDoc.verification.ocr.complete ? ' (text layer)' : ' (no text layer)'}
+                </p>
+              </div>
+            ) : (
+              <Notice tone="violet">This record has not been through verification.</Notice>
+            )}
+
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div className="min-h-[320px] overflow-auto rounded-xl border border-line bg-canvas p-2">
+                {docBusy && <Spinner label="Opening document" />}
+                {docError && <Notice tone="rose">{docError}</Notice>}
+                {docFile && (docFile.type.includes('pdf') ? (
+                  <iframe title={viewDoc.name} src={docFile.url} className="h-[440px] w-full rounded-lg bg-white" />
+                ) : (
+                  <img src={docFile.url} alt={viewDoc.name} className="mx-auto w-full rounded-lg bg-white" />
+                ))}
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-muted">Forensic &amp; OCR checks</div>
+                  <ul className="mt-2 space-y-2">
+                    {viewDoc.verification?.signals.map((signal) => (
+                      <li key={signal.id} className="flex gap-2 text-[11.5px]">
+                        <span className="mt-0.5 shrink-0">
+                          {signal.severity === 'critical' ? (
+                            <AlertTriangle size={13} className="text-rose-600" />
+                          ) : signal.severity === 'warn' ? (
+                            <AlertTriangle size={13} className="text-amber-500" />
+                          ) : signal.severity === 'pass' ? (
+                            <CheckCircle2 size={13} className="text-emerald-600" />
+                          ) : (
+                            <CircleDashed size={13} className="text-muted" />
+                          )}
+                        </span>
+                        <span>
+                          <span className="font-semibold">{signal.label}</span>
+                          <span className="block text-muted">{signal.detail}</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {viewDoc.verification?.ocr.fields && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {viewDoc.verification.ocr.fields.documentType && <Badge tone="violet">{viewDoc.verification.ocr.fields.documentType}</Badge>}
+                    {(viewDoc.verification.ocr.fields.amounts ?? []).map((amount) => <Badge key={`a-${amount}`} tone="green">₹{amount}</Badge>)}
+                    {(viewDoc.verification.ocr.fields.dates ?? []).map((date) => <Badge key={`d-${date}`} tone="slate">{date}</Badge>)}
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-line p-3">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">
+                    <ScanText size={13} /> OCR text
+                  </div>
+                  {viewDoc.verification?.ocr.text ? (
+                    <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-ink/80">{viewDoc.verification.ocr.text}</pre>
+                  ) : (
+                    <p className="mt-2 text-[11.5px] text-muted">
+                      {viewDoc.verification?.ocr.source === 'none'
+                        ? 'No text layer in this file — read the preview and confirm the printed fields.'
+                        : 'No OCR text stored for this seeded record.'}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <Modal

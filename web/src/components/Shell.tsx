@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell, ChevronDown, CreditCard, FolderOpen, Gauge, Inbox, LayoutDashboard, LogOut, Menu, Search,
@@ -91,9 +91,17 @@ export function Shell({ children }: { children: ReactNode }) {
     setDrawer(false);
   }, [location.pathname]);
 
-  useEffect(() => {
+  const refreshNotifications = useCallback(() => {
     Api.notifications().then((res) => setNotifications(res.data)).catch(() => setNotifications([]));
-  }, [location.pathname]);
+  }, []);
+
+  useEffect(() => {
+    refreshNotifications();
+    // Document, review and fraud notifications are raised by other roles, so the
+    // bell polls while the tab is open instead of only on navigation.
+    const timer = window.setInterval(refreshNotifications, 60000);
+    return () => window.clearInterval(timer);
+  }, [location.pathname, refreshNotifications]);
 
   const unread = notifications.filter((n) => !n.read).length;
 
@@ -221,7 +229,10 @@ export function Shell({ children }: { children: ReactNode }) {
             <div className="relative ml-auto md:ml-0">
               <button
                 type="button"
-                onClick={() => setBell((open) => !open)}
+                onClick={() => {
+                  if (!bell) refreshNotifications();
+                  setBell((open) => !open);
+                }}
                 className="relative rounded-xl border border-line bg-white p-2 text-ink hover:bg-canvas"
                 aria-label="Notifications"
               >

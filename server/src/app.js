@@ -26,7 +26,9 @@ export function createApp({ serveSpa = false, staticDir = null } = {}) {
     allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id'],
     exposedHeaders: ['X-Request-Id'],
   }));
-  app.use(express.json({ limit: '1mb' }));
+  // 10 MB documents are carried as base64 (≈13.4 MB JSON), so the parser limit
+  // is set just above the largest accepted upload.
+  app.use(express.json({ limit: '15mb' }));
 
   app.use((req, res, next) => {
     req.id = req.header('X-Request-Id') ?? randomUUID();

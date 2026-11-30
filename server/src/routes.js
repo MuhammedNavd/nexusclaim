@@ -9,6 +9,7 @@ import { STATUS, STAGES, availableTransitions, applyTransition, stageProgress } 
 import { runAgent, agentCatalogue, autopilotSweep, autopilotSummary } from './beacon.js';
 import { bearer, verifyToken, issueToken, verifyPassword } from './auth.js';
 import { recentErrors, errorStats, recordError } from './errors.js';
+import { analyseDocument, MAX_DOCUMENT_BYTES, renderDemoDocument } from './documents.js';
 
 export const api = Router();
 
@@ -23,6 +24,20 @@ const fail = (status, code, message, details) => {
   err.details = details;
   return err;
 };
+
+/** JSON-safe view of a document: the stored bytes stay server-side. */
+const publicDoc = (doc) => {
+  const { contentBase64, ...rest } = doc;
+  return rest;
+};
+
+/** Fan a notification out to the people who must act on it. */
+function notify(userIds, { title, body, claimId = null, tone = 'violet', excludeUserId = null } = {}) {
+  const at = new Date().toISOString();
+  [...new Set(userIds.filter((id) => id && id !== excludeUserId))].forEach((userId) => {
+    db().notifications.push({ id: randomUUID(), userId, title, body, claimId, tone, read: false, at });
+  });
+}
 
 function audit(req, { action, entity, entityId, diff, actorType = 'USER' }) {
   appendAudit(db(), {
@@ -93,6 +108,9 @@ function maskFor(claim, user) {
     copy.payee = { verified: copy.payee.verified };
     delete copy.fraudReasons;
   }
+  // The stored bytes never leave the server through JSON responses; the viewer
+  // streams them from /documents/:id/content instead.
+  if (copy.documents) copy.documents = copy.documents.map(({ contentBase64, ...rest }) => rest);
   return copy;
 }
 
@@ -532,16 +550,34 @@ api.post('/claims/:id/coverage', authenticate, requirePermission('coverage:verif
 api.post('/claims/:id/documents', authenticate, requirePermission('document:upload'), (req, res, next) => {
   try {
     const claim = findClaim(req.params.id, req.user);
-    const { name, artifact, sizeKb } = z.object({
+    const { name, artifact, sizeKb, contentBase64 } = z.object({
       name: z.string().min(3).max(200),
       artifact: z.string().min(2),
       sizeKb: z.number().positive().max(10240),
+      contentBase64: z.string().max(20_000_000).optional(),
     }).parse(req.body);
+    const buffer = contentBase64 ? Buffer.from(contentBase64, 'base64') : null;
+    if (buffer && buffer.length > MAX_DOCUMENT_BYTES) {
+      throw fail(413, 'DOCUMENT_TOO_LARGE', 'Documents must be 10 MB or smaller');
+    }
+    const hash = buffer ? createHash('sha256').update(buffer).digest('hex') : null;
+    const duplicateMatches = hash
+      ? db().claims
+          .filter((c) => c.id !== claim.id && c.documents.some((d) => d.sha256 === hash))
+          .map((c) => c.number)
+          .slice(0, 3)
+      : [];
+    const analysis = analyseDocument({ buffer, name, claim, duplicateMatches });
     const doc = {
-      id: randomUUID(), name, artifact, sizeKb: Math.round(sizeKb), status: 'PENDING',
+      id: randomUUID(), name, artifact, sizeKb: analysis.sizeKb || Math.round(sizeKb), status: 'PENDING',
       uploadedBy: req.user.name, uploadedAt: new Date().toISOString(),
-      forensicRisk: 'Low', ocrConfidence: 0.86, relevance: 'RELEVANT', unreadable: false, reviewNote: null,
-      storage: 'reference-metadata-only',
+      mime: analysis.mime, hasContent: analysis.hasContent, sha256: analysis.sha256,
+      contentBase64: buffer ? buffer.toString('base64') : null,
+      forensicRisk: analysis.verification.status === 'FRAUD' ? 'High' : analysis.verification.status === 'SUSPICIOUS' ? 'Medium' : 'Low',
+      ocrConfidence: analysis.verification.ocr.confidence, relevance: 'RELEVANT',
+      unreadable: !analysis.verification.ocr.complete, reviewNote: null,
+      verification: analysis.verification,
+      storage: 'in-memory content, write-once hash (reference build)',
     };
     claim.documents.push(doc);
     claim.intakeChecklist.documents = claim.artifacts.every((a) => claim.documents.some((d) => d.artifact === a.name));
@@ -551,8 +587,26 @@ api.post('/claims/:id/documents', authenticate, requirePermission('document:uplo
       claim.statusEnteredAt = new Date().toISOString();
       claim.timeline.unshift({ at: claim.statusEnteredAt, from, to: 'DOCUMENT_REVIEW', actor: req.user.name, role: req.user.role, reason: 'Documents uploaded, awaiting review' });
     }
-    audit(req, { action: 'DOCUMENT_UPLOADED', entity: 'document', entityId: doc.id, diff: { claim: claim.number, name, artifact } });
-    res.status(201).json({ document: doc, claim: detail(claim, req.user) });
+    audit(req, { action: 'DOCUMENT_UPLOADED', entity: 'document', entityId: doc.id, diff: { claim: claim.number, name, artifact, sha256: doc.sha256, verification: analysis.verification.status } });
+    const reviewers = db().users.filter((u) => u.role === 'DOCUMENT_REVIEWER' && u.active).map((u) => u.id);
+    notify([claim.ownerId, ...reviewers], {
+      title: `${claim.number} · ${name} uploaded`,
+      body: `${req.user.name} added ${artifact}. ${analysis.verification.status === 'VERIFIED'
+        ? 'OCR and forensic checks passed.'
+        : `Verification ${analysis.verification.status.toLowerCase()} — ${analysis.verification.fraudSignals[0] ?? 'manual review needed'}.`}`,
+      claimId: claim.id,
+      tone: analysis.verification.status === 'FRAUD' ? 'rose' : analysis.verification.status === 'SUSPICIOUS' ? 'amber' : 'violet',
+      excludeUserId: req.user.id,
+    });
+    if (analysis.verification.status === 'FRAUD') {
+      notify(db().users.filter((u) => ['COMPLIANCE', 'OPS_MANAGER', 'CLAIMS_OPS_MANAGER'].includes(u.role)).map((u) => u.id), {
+        title: `Fraud signal on ${claim.number}`,
+        body: `${name}: ${analysis.verification.fraudSignals.join('; ')}`,
+        claimId: claim.id,
+        tone: 'rose',
+      });
+    }
+    res.status(201).json({ document: publicDoc(doc), claim: detail(claim, req.user) });
   } catch (err) {
     next(err);
   }
@@ -578,7 +632,47 @@ api.post('/documents/:id/review', authenticate, requirePermission('document:revi
       transitioned = true;
     }
     audit(req, { action: decision === 'ACCEPT' ? 'DOCUMENT_ACCEPTED' : 'DOCUMENT_REJECTED', entity: 'document', entityId: doc.id, diff: { claim: claim.number, reason: reason ?? null } });
-    res.json({ document: doc, transitioned, claim: detail(claim, req.user) });
+    const uploader = db().users.find((u) => u.name === doc.uploadedBy);
+    notify([uploader?.id, claim.ownerId, claim.adjusterId], {
+      title: `${claim.number} · ${doc.name} ${decision === 'ACCEPT' ? 'accepted' : 'rejected'}`,
+      body: decision === 'ACCEPT'
+        ? `${req.user.name} accepted ${doc.artifact ?? doc.name}.`
+        : `${req.user.name} rejected ${doc.artifact ?? doc.name}: ${reason}`,
+      claimId: claim.id,
+      tone: decision === 'ACCEPT' ? 'green' : 'amber',
+      excludeUserId: req.user.id,
+    });
+    res.json({ document: publicDoc(doc), transitioned, claim: detail(claim, req.user) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Streams the stored bytes (or a rendered stand-in for seeded records).
+ * The session travels in the Authorization header only: a token in the query
+ * string would be written to access logs, proxy caches and browser history, and
+ * this response is claim evidence.
+ */
+api.get('/documents/:id/content', async (req, res, next) => {
+  try {
+    const token = bearer(req);
+    if (!token) throw fail(401, 'UNAUTHENTICATED', 'A bearer token is required');
+    const payload = await verifyToken(token);
+    const user = db().users.find((u) => u.id === payload.sub);
+    if (!user || !user.active) throw fail(401, 'UNAUTHENTICATED', 'Session is no longer valid');
+    if (!can(user.role, 'claim:read')) throw fail(403, 'FORBIDDEN', 'Your role cannot view documents');
+    const claim = db().claims.find((c) => c.documents.some((d) => d.id === req.params.id));
+    if (!claim || !canSeeClaim(user, claim)) throw fail(404, 'NOT_FOUND', 'Document not found');
+    const doc = claim.documents.find((d) => d.id === req.params.id);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(doc.name)}"`);
+    if (doc.sha256) res.setHeader('X-Document-Sha256', doc.sha256);
+    if (doc.contentBase64) {
+      res.type(doc.mime ?? 'application/octet-stream').send(Buffer.from(doc.contentBase64, 'base64'));
+      return;
+    }
+    res.type('image/svg+xml').send(renderDemoDocument(doc, claim));
   } catch (err) {
     next(err);
   }
@@ -972,7 +1066,10 @@ api.patch('/tasks/:id', authenticate, (req, res, next) => {
 /* ───────────────────────── notifications & reports ───────────────────────── */
 
 api.get('/notifications', authenticate, (req, res) => {
-  const rows = db().notifications.filter((n) => n.userId === req.user.id);
+  const rows = db().notifications
+    .filter((n) => n.userId === req.user.id)
+    .sort((a, b) => new Date(b.at) - new Date(a.at))
+    .slice(0, 50);
   res.json({ data: rows, unread: rows.filter((n) => !n.read).length });
 });
 

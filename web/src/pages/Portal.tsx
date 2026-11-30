@@ -8,6 +8,7 @@ import { useSession } from '../lib/session';
 import { withInlineErrors } from '../lib/report';
 import { Badge, Card, Empty, Field, Modal, Notice, PageHeader, Progress, Spinner, StatCard, Toggle } from '../components/ui';
 import { compactMoney, dateShort, money, relative, statusTone, titleCase } from '../lib/format';
+import { readFileAsBase64 } from '../lib/files';
 
 const PROGRESS: Record<string, number> = {
   SUBMITTED: 8, POLICY_VERIFICATION: 18, DOCUMENTS_REQUIRED: 32, DOCUMENT_REVIEW: 42,
@@ -201,9 +202,20 @@ export default function Portal() {
                     onChange={async (event) => {
                       const file = event.target.files?.[0];
                       if (!file) return;
+                      if (file.size > 10 * 1024 * 1024) {
+                        setError('Documents must be 10 MB or smaller.');
+                        return;
+                      }
                       try {
+                        const contentBase64 = await readFileAsBase64(file).catch(() => undefined);
                         await withInlineErrors(() =>
-                          Api.uploadDocument(claim.id, { name: file.name, artifact: artifact.name, sizeKb: Math.max(1, Math.round(file.size / 1024) || 320) }),
+                          Api.uploadDocument(claim.id, {
+                            name: file.name,
+                            artifact: artifact.name,
+                            sizeKb: Math.max(1, Math.round(file.size / 1024) || 320),
+                            contentBase64,
+                            mime: file.type || undefined,
+                          }),
                         );
                         setNotice(`${file.name} uploaded. We will review it and tell you if anything else is needed.`);
                         await load();

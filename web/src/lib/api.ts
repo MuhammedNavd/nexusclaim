@@ -156,6 +156,32 @@ export interface Task {
   claim?: ClaimSummary | null;
 }
 
+export interface VerificationSignal {
+  id: string;
+  severity: 'pass' | 'info' | 'warn' | 'critical';
+  label: string;
+  detail: string;
+}
+
+export interface DocumentVerification {
+  status: 'VERIFIED' | 'SUSPICIOUS' | 'FRAUD';
+  score: number;
+  engine: string;
+  checkedAt: string;
+  signals: VerificationSignal[];
+  fraudSignals: string[];
+  duplicateOf: string | null;
+  ocr: {
+    engine: string;
+    source: 'text-layer' | 'none';
+    confidence: number;
+    characters: number;
+    text: string;
+    fields: { documentType?: string; amounts?: string[]; dates?: string[]; words?: number };
+    complete: boolean;
+  };
+}
+
 // Roles with a headers-only scope (Data Engineer) receive a reduced document
 // row, so everything beyond identity and status is optional here.
 export interface DocumentRow {
@@ -166,11 +192,15 @@ export interface DocumentRow {
   sizeKb?: number;
   uploadedBy?: string;
   uploadedAt?: string;
+  mime?: string;
+  sha256?: string | null;
+  hasContent?: boolean;
   forensicRisk?: 'High' | 'Medium' | 'Low';
   ocrConfidence?: number;
   relevance?: 'RELEVANT' | 'UNRELATED';
   unreadable?: boolean;
   reviewNote?: string | null;
+  verification?: DocumentVerification;
 }
 
 export interface Artifact {
@@ -402,9 +432,20 @@ export const Api = {
   coverageCheck: (id: string) => http.post<{ claim: ClaimDetail }>(`/claims/${id}/coverage-check`),
   recordCoverage: (id: string, outcome: string, clauses: string[]) => http.post<{ claim: ClaimDetail }>(`/claims/${id}/coverage`, { outcome, clauses }),
   waiveArtifact: (id: string, artifactId: string) => http.post<{ claim: ClaimDetail }>(`/claims/${id}/artifacts/${artifactId}/waive`),
-  uploadDocument: (claimId: string, body: { name: string; artifact: string; sizeKb: number }) =>
+  uploadDocument: (claimId: string, body: { name: string; artifact: string; sizeKb: number; contentBase64?: string; mime?: string }) =>
     http.post<{ document: DocumentRow; claim: ClaimDetail }>(`/claims/${claimId}/documents`, body),
   reviewDocument: (id: string, decision: 'ACCEPT' | 'REJECT', reason?: string) => http.post<{ claim: ClaimDetail }>(`/documents/${id}/review`, { decision, reason }),
+  documentFile: async (id: string) => {
+    const token = session.token();
+    const res = await fetch(`/api/documents/${id}/content`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) {
+      const failure = new ApiError(res.status, 'DOCUMENT_UNAVAILABLE', 'Could not open this document');
+      failure.reported = true;
+      reportAppError({ kind: 'api', silent: true, status: res.status, code: failure.code, message: failure.message });
+      throw failure;
+    }
+    return { url: URL.createObjectURL(await res.blob()), type: res.headers.get('content-type') ?? '' };
+  },
   submitEvaluation: (id: string, body: Record<string, unknown>) => http.post<{ claim: ClaimDetail }>(`/claims/${id}/evaluations`, body),
   reviewReserve: (id: string, body: { decision: 'APPROVE' | 'RETURN' | 'MODIFY'; amount?: number; reason?: string }) => http.post<{ claim: ClaimDetail }>(`/claims/${id}/reserve/review`, body),
   complianceDecision: (id: string, decision: 'CLEAR' | 'HOLD' | 'RELEASE', reason?: string) => http.post<{ claim: ClaimDetail }>(`/claims/${id}/compliance`, { decision, reason }),

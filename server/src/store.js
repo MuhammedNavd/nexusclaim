@@ -7,6 +7,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { hashPassword } from './auth.js';
+import { seededVerification } from './documents.js';
 
 const DAY = 864e5;
 const now = () => Date.now();
@@ -326,7 +327,7 @@ export async function seedStore() {
         status: rank >= 5 ? 'ACCEPTED' : rank >= 3 && i === 0 ? 'ACCEPTED' : 'PENDING',
         uploadedBy: client.name,
         uploadedAt: iso(reported + (i + 1) * 6 * 36e5),
-        forensicRisk: fraudScore > 40 && i === 0 ? 'High' : i === 2 ? 'Low' : 'Low',
+        forensicRisk: fraudScore >= 30 && i === 0 ? 'High' : 'Low',
         ocrConfidence: 0.82 + ((idx + i) % 12) / 100,
         relevance: idx === 9 && i === 2 ? 'UNRELATED' : 'RELEVANT',
         unreadable: false,
@@ -439,6 +440,15 @@ export async function seedStore() {
       createdAt: iso(reported + 5 * 36e5),
       provider: 'beacon',
       fields: {},
+    });
+
+    claim.documents.forEach((doc) => {
+      doc.mime = 'application/pdf';
+      doc.hasContent = false;
+      doc.sha256 = createHash('sha256').update(`${claim.number}:${doc.name}`).digest('hex');
+      doc.verification = seededVerification(doc, claim);
+      // A document that fails forensics never stays cleared.
+      if (doc.verification.status === 'FRAUD') doc.status = 'PENDING';
     });
 
     db.claims.push(claim);
