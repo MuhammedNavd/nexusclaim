@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Eye, EyeOff, Gauge, LockKeyhole, ShieldCheck, UserPlus } from 'lucide-react';
 import { Api, ApiError, type Role } from '../lib/api';
-import { useSession } from '../lib/session';
+import { consumeSignOutReason, SESSION_EXPIRED, useSession } from '../lib/session';
 import { withInlineErrors } from '../lib/report';
 import { Notice } from '../components/ui';
 
@@ -28,10 +28,15 @@ const DEMO_PASSWORD = 'Nexus@2026';
 type Mode = 'signin' | 'signup';
 
 export default function Login() {
-  const { login, register, user } = useSession();
+  const { login, register, user, idleTimeoutMinutes } = useSession();
   const navigate = useNavigate();
   const location = useLocation();
   const [mode, setMode] = useState<Mode>('signin');
+  // Set when the idle timeout signed the user out, so the reason is not a mystery.
+  const [signOutReason] = useState(() => consumeSignOutReason());
+  const notice = signOutReason === SESSION_EXPIRED
+    ? `You were signed out after ${idleTimeoutMinutes} minutes without activity. Sign in again to continue.`
+    : signOutReason;
 
   // Sign in
   const [identifier, setIdentifier] = useState('aisha.rahman@harborpoint.example');
@@ -207,6 +212,7 @@ export default function Login() {
               <h2 className="text-[26px] font-semibold tracking-tight">Sign in</h2>
               <p className="mt-1 text-sm text-muted">Staff and policyholders use the same door; the role decides what is visible.</p>
 
+              {notice && <div className="mt-5"><Notice tone="amber">{notice}</Notice></div>}
               {error && <div className="mt-5"><Notice tone="rose">{error}</Notice></div>}
 
               <form onSubmit={submit} className="mt-5 space-y-4">
@@ -372,7 +378,7 @@ export default function Login() {
           )}
 
           <p className="mt-6 text-[10.5px] leading-relaxed text-muted">
-            Reference build: sessions use a short-lived bearer token held in session storage. Production issues httpOnly, Secure, SameSite cookies and enforces MFA for privileged roles.
+            Reference build: sessions use a short-lived bearer token held in session storage, and end after {idleTimeoutMinutes} minutes without activity. Production issues httpOnly, Secure, SameSite cookies and enforces MFA for privileged roles.
           </p>
         </div>
       </div>

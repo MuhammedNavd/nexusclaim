@@ -8,6 +8,7 @@ import { can, canSeeClaim, permissionsFor, ROLES, PERMISSIONS, separationOfDutie
 import { STATUS, STAGES, availableTransitions, applyTransition, stageProgress } from './workflow.js';
 import { runAgent, agentCatalogue, autopilotSweep, autopilotSummary } from './beacon.js';
 import { bearer, verifyToken, issueToken, verifyPassword, hashPassword } from './auth.js';
+import { endSession, startSession, verifySession } from './sessions.js';
 import { recentErrors, errorStats, recordError } from './errors.js';
 import { databaseEnabled, databaseStats } from './db.js';
 import { analyseDocument, MAX_DOCUMENT_BYTES, renderDemoDocument } from './documents.js';
@@ -60,7 +61,20 @@ export async function authenticate(req, _res, next) {
     const payload = await verifyToken(token);
     const user = db().users.find((u) => u.id === payload.sub);
     if (!user || !user.active) throw fail(401, 'UNAUTHENTICATED', 'Session is no longer valid');
+    // A valid signature is not enough: the session must still be alive, or a
+    // copied token would outlive the person's last click by hours. A registry
+    // outage is reported as such: it must not look like an expiry, or every
+    // client would throw its token away.
+    let session = null;
+    try {
+      session = await verifySession(payload.sid, user.id);
+    } catch (error) {
+      console.error(`[${req.id}] session check failed:`, error.message);
+      throw fail(503, 'SESSION_CHECK_UNAVAILABLE', 'Cannot verify the session right now. Try again in a moment.');
+    }
+    if (!session) throw fail(401, 'SESSION_EXPIRED', 'Your session ended. Sign in again.');
     req.user = user;
+    req.session = session;
     next();
   } catch (err) {
     next(err.status ? err : fail(401, 'UNAUTHENTICATED', 'Session expired or invalid'));
@@ -199,11 +213,13 @@ api.post('/auth/login', loginLimiter, async (req, res, next) => {
     }
     user.lastLoginAt = new Date().toISOString();
     appendAudit(db(), { actor: user.name, role: user.role, action: 'LOGIN', entity: 'auth', entityId: user.id, requestId: req.id });
+    const sessionId = await startSession(user, req);
     res.json({
-      token: await issueToken(user),
+      token: await issueToken(user, sessionId),
       user: publicUser(user),
       permissions: permissionsFor(user.role),
       expiresInHours: env.sessionTtlHours,
+      idleTimeoutMinutes: env.sessionIdleMinutes,
     });
   } catch (err) {
     next(err);
@@ -303,12 +319,14 @@ api.post('/auth/register', registerLimiter, async (req, res, next) => {
       excludeUserId: user.id,
     });
 
+    const sessionId = await startSession(user, req);
     return res.status(201).json({
       pending: false,
-      token: await issueToken(user),
+      token: await issueToken(user, sessionId),
       user: publicUser(user),
       permissions: permissionsFor(user.role),
       expiresInHours: env.sessionTtlHours,
+      idleTimeoutMinutes: env.sessionIdleMinutes,
     });
   } catch (err) {
     next(err);
@@ -334,13 +352,24 @@ api.post('/auth/password', authenticate, async (req, res, next) => {
   }
 });
 
-api.post('/auth/logout', authenticate, (req, res) => {
-  audit(req, { action: 'LOGOUT', entity: 'auth', entityId: req.user.id });
-  res.json({ ok: true });
+api.post('/auth/logout', authenticate, async (req, res, next) => {
+  try {
+    audit(req, { action: 'LOGOUT', entity: 'auth', entityId: req.user.id });
+    // Revoking the session is what makes the token useless everywhere else.
+    await endSession(req.session?.id);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
 });
 
 api.get('/auth/me', authenticate, (req, res) => {
-  res.json({ user: publicUser(req.user), permissions: permissionsFor(req.user.role), role: ROLES[req.user.role] });
+  res.json({
+    user: publicUser(req.user),
+    permissions: permissionsFor(req.user.role),
+    role: ROLES[req.user.role],
+    idleTimeoutMinutes: env.sessionIdleMinutes,
+  });
 });
 
 if (!env.isProd) {
@@ -800,13 +829,9 @@ api.post('/documents/:id/review', authenticate, requirePermission('document:revi
  * string would be written to access logs, proxy caches and browser history, and
  * this response is claim evidence.
  */
-api.get('/documents/:id/content', async (req, res, next) => {
+api.get('/documents/:id/content', authenticate, async (req, res, next) => {
   try {
-    const token = bearer(req);
-    if (!token) throw fail(401, 'UNAUTHENTICATED', 'A bearer token is required');
-    const payload = await verifyToken(token);
-    const user = db().users.find((u) => u.id === payload.sub);
-    if (!user || !user.active) throw fail(401, 'UNAUTHENTICATED', 'Session is no longer valid');
+    const user = req.user;
     if (!can(user.role, 'claim:read')) throw fail(403, 'FORBIDDEN', 'Your role cannot view documents');
     const claim = db().claims.find((c) => c.documents.some((d) => d.id === req.params.id));
     if (!claim || !canSeeClaim(user, claim)) throw fail(404, 'NOT_FOUND', 'Document not found');

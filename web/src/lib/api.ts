@@ -1,11 +1,14 @@
 import { isInlineSurface, reportAppError } from './report';
 
 const TOKEN_KEY = 'nexusclaim.token';
+const SIGN_OUT_REASON_KEY = 'nexusclaim.signout-reason';
 
 export const session = {
   token: () => sessionStorage.getItem(TOKEN_KEY) ?? '',
   set: (token: string) => sessionStorage.setItem(TOKEN_KEY, token),
   clear: () => sessionStorage.removeItem(TOKEN_KEY),
+  /** Kept across the redirect so the sign-in screen can explain the sign-out. */
+  rememberReason: (reason: string) => sessionStorage.setItem(SIGN_OUT_REASON_KEY, reason),
 };
 
 export class ApiError extends Error {
@@ -56,6 +59,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
 
   if (res.status === 401 && path !== '/auth/login') {
+    // The server ends an idle session; say so rather than dropping the user on
+    // the sign-in screen with no explanation.
+    if (payload?.error?.code === 'SESSION_EXPIRED') session.rememberReason('SESSION_EXPIRED');
     session.clear();
     window.dispatchEvent(new Event('nexusclaim:signed-out'));
   }
@@ -125,7 +131,7 @@ export interface RegisterInput {
 
 export type RegisterResult =
   | { pending: true; user: User; message: string }
-  | { pending: false; token: string; user: User; permissions: string[]; expiresInHours: number };
+  | { pending: false; token: string; user: User; permissions: string[]; expiresInHours: number; idleTimeoutMinutes: number };
 
 export interface Sla {
   hours: number;
@@ -415,12 +421,12 @@ export interface AutopilotAction {
 export const Api = {
   // auth + session
   login: (email: string, password: string) =>
-    http.post<{ token: string; user: User; permissions: string[]; expiresInHours: number }>('/auth/login', { email, password }),
+    http.post<{ token: string; user: User; permissions: string[]; expiresInHours: number; idleTimeoutMinutes: number }>('/auth/login', { email, password }),
   register: (body: RegisterInput) => http.post<RegisterResult>('/auth/register', body),
   changePassword: (currentPassword: string, newPassword: string) =>
     http.post<{ ok: boolean }>('/auth/password', { currentPassword, newPassword }),
   logout: () => http.post<{ ok: boolean }>('/auth/logout'),
-  me: () => http.get<{ user: User; permissions: string[]; role: { label: string; short: string } }>('/auth/me'),
+  me: () => http.get<{ user: User; permissions: string[]; role: { label: string; short: string }; idleTimeoutMinutes: number }>('/auth/me'),
   httpConsents: () => http.get<{ consents: { purpose: string; granted: boolean; basis?: string; updatedAt?: string }[] }>('/auth/me/consents'),
   httpSetConsent: (purpose: string, granted: boolean) =>
     http.post<{ consents: { purpose: string; granted: boolean }[] }>('/auth/me/consents', { purpose, granted }),

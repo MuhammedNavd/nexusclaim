@@ -48,6 +48,17 @@ create table if not exists ${SCHEMA}.users (
   must_change_password boolean default false
 );
 
+-- Sign-in sessions, kept outside the hydrated object graph: they change on
+-- every request, and they are not part of the claims domain model.
+create table if not exists ${SCHEMA}.sessions (
+  id uuid primary key,
+  user_id uuid not null references ${SCHEMA}.users(id) on delete cascade,
+  user_agent text,
+  created_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now(),
+  revoked_at timestamptz
+);
+
 create table if not exists ${SCHEMA}.policies (
   id uuid primary key,
   number text unique,
@@ -277,6 +288,8 @@ create index if not exists tasks_claim_idx on ${SCHEMA}.tasks (claim_id);
 create index if not exists tasks_owner_idx on ${SCHEMA}.tasks (owner_role, status);
 create index if not exists notifications_user_idx on ${SCHEMA}.notifications (user_id, at desc);
 create index if not exists audit_at_idx on ${SCHEMA}.audit_logs (at desc);
+create index if not exists sessions_user_idx on ${SCHEMA}.sessions (user_id);
+create index if not exists sessions_last_seen_idx on ${SCHEMA}.sessions (last_seen_at desc);
 
 create or replace view ${SCHEMA}.v_claims_overview as
 select c.number,
@@ -587,6 +600,70 @@ export async function saveState(state, { force = false } = {}) {
   } catch (error) {
     await client.query('rollback').catch(() => {});
     throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/* ── sessions ─────────────────────────────────────────────────────────────── */
+
+export async function insertSession({ id, userId, userAgent }) {
+  await ensureSchema();
+  const client = await connect();
+  try {
+    await client.query(
+      `insert into ${SCHEMA}.sessions (id, user_id, user_agent) values ($1, $2, $3)`,
+      [id, userId, userAgent ? String(userAgent).slice(0, 200) : null],
+    );
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Authorises and records activity in one statement: the row is updated only
+ * while it is live, so no result means unknown, revoked or idle. `now()` is the
+ * database's, so an instance with a wrong clock cannot extend a session.
+ */
+export async function touchSession({ id, userId, idleSeconds }) {
+  const client = await connect();
+  try {
+    const { rows } = await client.query(
+      `update ${SCHEMA}.sessions
+          set last_seen_at = now()
+        where id = $1
+          and user_id = $2
+          and revoked_at is null
+          and last_seen_at > now() - ($3::int * interval '1 second')
+        returning last_seen_at`,
+      [id, userId, idleSeconds],
+    );
+    return rows[0]?.last_seen_at ?? null;
+  } finally {
+    client.release();
+  }
+}
+
+export async function revokeSessionRecord(id) {
+  const client = await connect();
+  try {
+    await client.query(
+      `update ${SCHEMA}.sessions set revoked_at = now() where id = $1 and revoked_at is null`,
+      [id],
+    );
+  } finally {
+    client.release();
+  }
+}
+
+/** Signed-out and long-idle sessions are kept briefly as evidence, then dropped. */
+export async function pruneSessions({ keepDays = 30 } = {}) {
+  const client = await connect();
+  try {
+    await client.query(
+      `delete from ${SCHEMA}.sessions where last_seen_at < now() - ($1::int * interval '1 day')`,
+      [keepDays],
+    );
   } finally {
     client.release();
   }

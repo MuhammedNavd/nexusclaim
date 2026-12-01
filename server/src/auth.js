@@ -21,8 +21,13 @@ export async function verifyPassword(plain, stored) {
   return expected.length === derived.length && timingSafeEqual(expected, derived);
 }
 
-export async function issueToken(user) {
-  return new SignJWT({ sub: user.id, role: user.role, name: user.name })
+/**
+ * The `sid` claim ties the token to a server-side session row: the signature
+ * proves who signed in, the row proves the session has not gone idle or been
+ * signed out. See sessions.js.
+ */
+export async function issueToken(user, sessionId) {
+  return new SignJWT({ sub: user.id, role: user.role, name: user.name, sid: sessionId })
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
     .setIssuedAt()
     .setIssuer('nexusclaim')

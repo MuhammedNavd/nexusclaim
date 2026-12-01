@@ -28,6 +28,13 @@ export const env = {
   fieldKey: secret('FIELD_ENCRYPTION_KEY'),
   cronSecret: process.env.CRON_SECRET ?? '',
   sessionTtlHours: Number(process.env.SESSION_TTL_HOURS ?? 8),
+  // Idle window, enforced by the API on every request and handed to the web
+  // client on sign-in and /auth/me so the two cannot disagree. Clamped to
+  // 1–480 minutes; anything unset or nonsensical falls back to 10.
+  sessionIdleMinutes: (() => {
+    const minutes = Number(process.env.SESSION_IDLE_MINUTES ?? 10);
+    return Number.isFinite(minutes) && minutes >= 1 ? Math.min(minutes, 480) : 10;
+  })(),
   aiProvider: process.env.AI_PROVIDER ?? 'beacon',
   autopilotEnabled: (process.env.AI_AUTOPILOT_ENABLED ?? 'true') === 'true',
   autopilotMaxLoss: Number(process.env.AI_AUTOPILOT_STP_MAX_LOSS ?? 25000),
