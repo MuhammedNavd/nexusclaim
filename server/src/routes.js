@@ -8,7 +8,7 @@ import { can, canSeeClaim, permissionsFor, ROLES, PERMISSIONS, separationOfDutie
 import { STATUS, STAGES, availableTransitions, applyTransition, stageProgress } from './workflow.js';
 import { runAgent, agentCatalogue, autopilotSweep, autopilotSummary } from './beacon.js';
 import { bearer, verifyToken, issueToken, verifyPassword, hashPassword } from './auth.js';
-import { endSession, startSession, verifySession } from './sessions.js';
+import { endOtherSessions, endSession, listUserSessions, startSession, verifySession } from './sessions.js';
 import { recentErrors, errorStats, recordError } from './errors.js';
 import { databaseEnabled, databaseStats } from './db.js';
 import { analyseDocument, MAX_DOCUMENT_BYTES, renderDemoDocument } from './documents.js';
@@ -345,8 +345,11 @@ api.post('/auth/password', authenticate, async (req, res, next) => {
     if (currentPassword === newPassword) throw fail(422, 'SAME_PASSWORD', 'Choose a password you have not used here before');
     req.user.passwordHash = await hashPassword(newPassword);
     req.user.mustChangePassword = false;
-    audit(req, { action: 'PASSWORD_CHANGED', entity: 'user', entityId: req.user.id });
-    res.json({ ok: true });
+    // A password change is a reset: every other device holding a token for this
+    // account is signed out, while this one stays on to avoid a surprise logout.
+    const revokedSessions = await endOtherSessions(req.user.id, req.session?.id);
+    audit(req, { action: 'PASSWORD_CHANGED', entity: 'user', entityId: req.user.id, diff: { revokedSessions } });
+    res.json({ ok: true, revokedSessions });
   } catch (err) {
     next(err);
   }
@@ -358,6 +361,17 @@ api.post('/auth/logout', authenticate, async (req, res, next) => {
     // Revoking the session is what makes the token useless everywhere else.
     await endSession(req.session?.id);
     res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+api.get('/auth/sessions', authenticate, async (req, res, next) => {
+  try {
+    res.json({
+      sessions: await listUserSessions(req.user.id, req.session?.id),
+      idleTimeoutMinutes: env.sessionIdleMinutes,
+    });
   } catch (err) {
     next(err);
   }

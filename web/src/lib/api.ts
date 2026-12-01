@@ -120,6 +120,15 @@ export interface User {
   pending?: boolean;
 }
 
+/** One live sign-in, as listed in the Active sessions dialog. */
+export interface ActiveSession {
+  id: string;
+  current: boolean;
+  userAgent: string | null;
+  createdAt: string;
+  lastSeenAt: string;
+}
+
 export interface RegisterInput {
   name: string;
   email: string;
@@ -424,7 +433,9 @@ export const Api = {
     http.post<{ token: string; user: User; permissions: string[]; expiresInHours: number; idleTimeoutMinutes: number }>('/auth/login', { email, password }),
   register: (body: RegisterInput) => http.post<RegisterResult>('/auth/register', body),
   changePassword: (currentPassword: string, newPassword: string) =>
-    http.post<{ ok: boolean }>('/auth/password', { currentPassword, newPassword }),
+    http.post<{ ok: boolean; revokedSessions: number }>('/auth/password', { currentPassword, newPassword }),
+  sessions: () =>
+    http.get<{ sessions: ActiveSession[]; idleTimeoutMinutes: number }>('/auth/sessions'),
   logout: () => http.post<{ ok: boolean }>('/auth/logout'),
   me: () => http.get<{ user: User; permissions: string[]; role: { label: string; short: string }; idleTimeoutMinutes: number }>('/auth/me'),
   httpConsents: () => http.get<{ consents: { purpose: string; granted: boolean; basis?: string; updatedAt?: string }[] }>('/auth/me/consents'),

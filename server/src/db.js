@@ -644,6 +644,46 @@ export async function touchSession({ id, userId, idleSeconds }) {
   }
 }
 
+/** Live sessions for one user, newest activity first — the "where am I signed in" view. */
+export async function listSessions({ userId, idleSeconds }) {
+  const client = await connect();
+  try {
+    const { rows } = await client.query(
+      `select id, user_agent, created_at, last_seen_at
+         from ${SCHEMA}.sessions
+        where user_id = $1
+          and revoked_at is null
+          and last_seen_at > now() - ($2::int * interval '1 second')
+        order by last_seen_at desc`,
+      [userId, idleSeconds],
+    );
+    return rows;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Ends every live session for a user except the one named. Used after a password
+ * change, so whoever else held a token cannot keep using it.
+ */
+export async function revokeUserSessions({ userId, exceptId = null }) {
+  const client = await connect();
+  try {
+    const { rows } = await client.query(
+      `update ${SCHEMA}.sessions set revoked_at = now()
+        where user_id = $1
+          and revoked_at is null
+          and ($2::uuid is null or id <> $2::uuid)
+        returning id`,
+      [userId, exceptId],
+    );
+    return rows.map((row) => row.id);
+  } finally {
+    client.release();
+  }
+}
+
 export async function revokeSessionRecord(id) {
   const client = await connect();
   try {

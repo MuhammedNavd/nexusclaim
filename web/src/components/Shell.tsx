@@ -2,11 +2,11 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell, ChevronDown, CreditCard, FolderOpen, Gauge, Inbox, LayoutDashboard, LogOut, Menu, Search,
-  Settings2, ShieldCheck, Sparkles, Users, X, CheckSquare, Home, BarChart3, KeyRound,
+  Settings2, ShieldCheck, Sparkles, Users, X, CheckSquare, Home, BarChart3, KeyRound, Monitor,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useSession } from '../lib/session';
-import { Api, ApiError } from '../lib/api';
+import { Api, ApiError, type ActiveSession } from '../lib/api';
 import { Avatar, Badge, Field, Modal, Notice } from './ui';
 import { relative } from '../lib/format';
 
@@ -62,6 +62,23 @@ const ROLE_SHORT: Record<string, string> = {
   CLIENT: 'Policyholder',
 };
 
+/** "Chrome on Windows" — enough to recognise a device, not a fingerprint. */
+function deviceLabel(userAgent: string | null): string {
+  if (!userAgent) return 'Unknown device';
+  const browser = /Edg\//.test(userAgent) ? 'Edge'
+    : /Chrome\//.test(userAgent) ? 'Chrome'
+    : /Firefox\//.test(userAgent) ? 'Firefox'
+    : /Safari\//.test(userAgent) ? 'Safari'
+    : 'Browser';
+  const system = /Windows/.test(userAgent) ? 'Windows'
+    : /Android/.test(userAgent) ? 'Android'
+    : /iPhone|iPad/.test(userAgent) ? 'iOS'
+    : /Mac OS X|Macintosh/.test(userAgent) ? 'macOS'
+    : /Linux/.test(userAgent) ? 'Linux'
+    : '';
+  return system ? `${browser} on ${system}` : browser;
+}
+
 const TITLES: Record<string, string> = {
   '/': 'Dashboard',
   '/claims': 'All claims',
@@ -77,7 +94,7 @@ const TITLES: Record<string, string> = {
 };
 
 export function Shell({ children }: { children: ReactNode }) {
-  const { user, can, logout } = useSession();
+  const { user, can, logout, idleTimeoutMinutes } = useSession();
   const [drawer, setDrawer] = useState(false);
   const [bell, setBell] = useState(false);
   const [notifications, setNotifications] = useState<{ id: string; title: string; body: string; read: boolean; at: string }[]>([]);
@@ -86,6 +103,10 @@ export function Shell({ children }: { children: ReactNode }) {
   const [pwd, setPwd] = useState({ current: '', next: '', confirm: '' });
   const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdFeedback, setPwdFeedback] = useState<{ tone: 'green' | 'rose'; text: string } | null>(null);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [sessions, setSessions] = useState<ActiveSession[]>([]);
+  const [sessionsBusy, setSessionsBusy] = useState(false);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -119,13 +140,32 @@ export function Shell({ children }: { children: ReactNode }) {
     }
     setPwdBusy(true);
     try {
-      await Api.changePassword(pwd.current, pwd.next);
-      setPwdFeedback({ tone: 'green', text: 'Password changed. Use the new one the next time you sign in.' });
+      const result = await Api.changePassword(pwd.current, pwd.next);
+      setPwdFeedback({
+        tone: 'green',
+        text: result.revokedSessions > 0
+          ? `Password changed. ${result.revokedSessions} other ${result.revokedSessions === 1 ? 'session was' : 'sessions were'} signed out; this one stays signed in.`
+          : 'Password changed. Use the new one the next time you sign in.',
+      });
       setPwd({ current: '', next: '', confirm: '' });
     } catch (err) {
       setPwdFeedback({ tone: 'rose', text: err instanceof ApiError ? err.message : 'Could not change the password' });
     } finally {
       setPwdBusy(false);
+    }
+  };
+
+  const openSessions = async () => {
+    setSessionsOpen(true);
+    setSessionsBusy(true);
+    setSessionsError(null);
+    try {
+      const result = await Api.sessions();
+      setSessions(result.sessions);
+    } catch (err) {
+      setSessionsError(err instanceof ApiError ? err.message : 'Could not load the active sessions');
+    } finally {
+      setSessionsBusy(false);
     }
   };
 
@@ -198,6 +238,13 @@ export function Shell({ children }: { children: ReactNode }) {
         <p className="mt-1 text-[10.5px] leading-relaxed text-white/50">
           Field-level encryption · purpose-bound consent · hash-chained audit
         </p>
+        <button
+          type="button"
+          onClick={() => void openSessions()}
+          className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-[11.5px] font-semibold text-white/85 hover:bg-white/15"
+        >
+          <Monitor size={13} /> Active sessions
+        </button>
         <button
           type="button"
           onClick={() => { setPwdFeedback(null); setPwdOpen(true); }}
@@ -337,6 +384,38 @@ export function Shell({ children }: { children: ReactNode }) {
             <button type="submit" className="btn-primary" disabled={pwdBusy}>{pwdBusy ? 'Saving…' : 'Update password'}</button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={sessionsOpen}
+        onClose={() => setSessionsOpen(false)}
+        title="Active sessions"
+        description={`Where ${user?.username ?? user?.email ?? 'this account'} is signed in right now. A session ends after ${idleTimeoutMinutes} minutes without activity, or when you sign out.`}
+      >
+        {sessionsError && <Notice tone="rose" onClose={() => setSessionsError(null)}>{sessionsError}</Notice>}
+        {sessionsBusy && sessions.length === 0 && <p className="py-4 text-center text-sm text-muted">Loading sessions…</p>}
+        {!sessionsBusy && !sessionsError && sessions.length === 0 && (
+          <p className="py-4 text-center text-sm text-muted">No live sessions.</p>
+        )}
+        <div className="space-y-2">
+          {sessions.map((item) => (
+            <div key={item.id} className="flex items-start justify-between gap-3 rounded-xl border border-line bg-white p-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[12.5px] font-semibold">{deviceLabel(item.userAgent)}</span>
+                  {item.current && <Badge tone="green">This device</Badge>}
+                </div>
+                <p className="mt-0.5 text-[11px] text-muted">Last active {relative(item.lastSeenAt)} · signed in {relative(item.createdAt)}</p>
+              </div>
+              <Monitor size={16} className="mt-0.5 shrink-0 text-muted" />
+            </div>
+          ))}
+        </div>
+        <div className="mt-3 flex justify-end">
+          <button type="button" className="btn-ghost" onClick={() => void openSessions()} disabled={sessionsBusy}>
+            Refresh
+          </button>
+        </div>
       </Modal>
 
       {/* Mobile bottom nav */}

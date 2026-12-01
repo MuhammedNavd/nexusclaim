@@ -21,7 +21,9 @@
  * window.
  */
 import { randomUUID } from 'node:crypto';
-import { databaseEnabled, insertSession, pruneSessions, revokeSessionRecord, touchSession } from './db.js';
+import {
+  databaseEnabled, insertSession, listSessions, pruneSessions, revokeSessionRecord, revokeUserSessions, touchSession,
+} from './db.js';
 import { env } from './env.js';
 
 /**
@@ -56,7 +58,8 @@ export async function startSession(user, req) {
       pruneSessions().catch((error) => console.error('[sessions] prune failed:', error.message));
     }
   } else {
-    local.set(id, { userId: user.id, lastSeen: Date.now() });
+    const at = Date.now();
+    local.set(id, { userId: user.id, userAgent: req.headers['user-agent'] ?? null, createdAt: at, lastSeen: at });
   }
   remember(id, user.id);
   return id;
@@ -101,6 +104,64 @@ export async function verifySession(sessionId, userId) {
   }
   remember(sessionId, userId);
   return { id: sessionId, userId };
+}
+
+/**
+ * The user's live sessions, newest first, with the calling one flagged. Idle
+ * sessions are omitted: they can never be used again.
+ */
+export async function listUserSessions(userId, currentId) {
+  if (!databaseEnabled()) {
+    const now = Date.now();
+    return [...local.entries()]
+      .filter(([, record]) => record.userId === userId && now - record.lastSeen < IDLE_MS)
+      .map(([id, record]) => ({
+        id,
+        current: id === currentId,
+        userAgent: record.userAgent ?? null,
+        createdAt: new Date(record.createdAt).toISOString(),
+        lastSeenAt: new Date(record.lastSeen).toISOString(),
+      }))
+      .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt));
+  }
+
+  const rows = await listSessions({ userId, idleSeconds: IDLE_SECONDS });
+  return rows.map((row) => ({
+    id: row.id,
+    current: row.id === currentId,
+    userAgent: row.user_agent ?? null,
+    createdAt: new Date(row.created_at).toISOString(),
+    lastSeenAt: new Date(row.last_seen_at).toISOString(),
+  }));
+}
+
+/**
+ * Ends every other session the user has, keeping the caller signed in. This is
+ * what makes a password change a real reset: tokens held elsewhere stop working.
+ */
+export async function endOtherSessions(userId, keepSessionId) {
+  const forgotten = new Set();
+  for (const [id, entry] of cache) {
+    if (entry.userId === userId && id !== keepSessionId) {
+      cache.delete(id);
+      forgotten.add(id);
+    }
+  }
+  for (const [id, record] of local) {
+    if (record.userId === userId && id !== keepSessionId) {
+      local.delete(id);
+      forgotten.add(id);
+    }
+  }
+  if (!databaseEnabled()) return forgotten.size;
+  try {
+    const revoked = await revokeUserSessions({ userId, exceptId: keepSessionId });
+    return revoked.length;
+  } catch (error) {
+    // The password is already changed; report the failure without hiding it.
+    console.error('[sessions] revoking other sessions failed:', error.message);
+    return forgotten.size;
+  }
 }
 
 /** Sign-out: revoke the row, then forget anything cached about it. */
