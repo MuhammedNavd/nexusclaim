@@ -394,7 +394,7 @@ export default function ClaimWorkspace() {
                     </Notice>
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[12px] text-muted">PDF, JPEG, PNG and WebP · content sniffed, stored write-once, reviewed by a second person.</p>
+                    <p className="text-[12px] text-muted">PDF, DOCX, JPEG, PNG and WebP · content sniffed, stored write-once, reviewed by a second person.</p>
                     <Badge tone="violet">{claim.documents.filter((doc) => doc.status === 'ACCEPTED').length} accepted</Badge>
                   </div>
                   {can('document:upload') && (
@@ -403,9 +403,13 @@ export default function ClaimWorkspace() {
                         <span className="label">Artifact</span>
                         <select className="input text-[12px]" value={uploadArtifact} onChange={(event) => setUploadArtifact(event.target.value)}>
                           <option value="">Choose required artifact…</option>
-                          {claim.artifacts.filter((artifact) => artifact.status === 'PENDING').map((artifact) => (
-                            <option key={artifact.id} value={artifact.name}>{artifact.name}</option>
+                          {claim.artifacts.map((artifact) => (
+                            <option key={artifact.id} value={artifact.name}>
+                              {artifact.name}
+                              {artifact.status === 'ACCEPTED' ? ' — accepted, add a newer copy' : artifact.status === 'WAIVED' ? ' — waived' : ''}
+                            </option>
                           ))}
+                          {claim.artifacts.length === 0 && <option value="Additional document">Additional document</option>}
                         </select>
                       </div>
                       <label className="btn-primary btn-xs cursor-pointer">
@@ -413,12 +417,12 @@ export default function ClaimWorkspace() {
                         <input
                           type="file"
                           className="hidden"
-                          accept=".pdf,.jpg,.jpeg,.png,.webp"
+                          accept=".pdf,.docx,.jpg,.jpeg,.png,.webp"
                           disabled={busy !== null || !uploadArtifact}
                           onChange={(event) => void upload(event.target.files?.[0] ?? null)}
                         />
                       </label>
-                      <span className="basis-full text-[10px] text-muted">PDF/JPEG/PNG/WebP · max 10 MB · content sniffed and stored write-once in production</span>
+                      <span className="basis-full text-[10px] text-muted">PDF/DOCX/JPEG/PNG/WebP · max 10 MB · content sniffed and stored write-once in production</span>
                     </div>
                   )}
                   {claim.documents.length === 0 && <Empty icon={FileText} title="No documents yet" hint="The client uploads from the portal; OCR and forensics run right after upload." />}
@@ -1018,6 +1022,19 @@ export default function ClaimWorkspace() {
                 {docError && <Notice tone="rose">{docError}</Notice>}
                 {docFile && (docFile.type.includes('pdf') ? (
                   <iframe title={viewDoc.name} src={docFile.url} className="h-[440px] w-full rounded-lg bg-white" />
+                ) : docFile.type.includes('wordprocessingml') || docFile.type.startsWith('application/') ? (
+                  <div className="grid h-[440px] place-items-center rounded-lg bg-white p-6 text-center">
+                    <div>
+                      <FileText size={28} className="mx-auto text-brand" />
+                      <p className="mt-2 text-[12.5px] font-semibold">Word documents open in Word</p>
+                      <p className="mt-1 text-[11.5px] text-muted">
+                        OCR text, hashes and forensic signals are shown beside this panel. Download the file to read the original layout.
+                      </p>
+                      <a href={docFile.url} download={viewDoc.name} className="btn-primary btn-xs mt-3 inline-flex">
+                        <FileText size={12} /> Download {viewDoc.name}
+                      </a>
+                    </div>
+                  </div>
                 ) : (
                   <img src={docFile.url} alt={viewDoc.name} className="mx-auto w-full rounded-lg bg-white" />
                 ))}

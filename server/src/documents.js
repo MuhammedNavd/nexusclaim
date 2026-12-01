@@ -15,9 +15,10 @@
  * tests stay reproducible.
  */
 import { createHash } from 'node:crypto';
-import { inflateSync } from 'node:zlib';
+import { inflateRawSync, inflateSync } from 'node:zlib';
 
 export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
+export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const MAX_STREAM_BYTES = 8 * 1024 * 1024;
 export const OCR_ENGINE = 'beacon-ocr/1.3';
 export const VERIFY_ENGINE = 'beacon-docverify/1.2';
@@ -31,6 +32,13 @@ const SIGNATURES = [
     label: 'WebP',
     test: (b) => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP',
   },
+  {
+    // A .docx is a ZIP container; the word/document.xml part is what makes it Word.
+    mime: DOCX_MIME,
+    label: 'Word document (DOCX)',
+    test: (b) =>
+      b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04 && b.includes(Buffer.from('word/document.xml')),
+  },
 ];
 
 const EXTENSIONS = {
@@ -39,6 +47,7 @@ const EXTENSIONS = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   webp: 'image/webp',
+  docx: DOCX_MIME,
   txt: 'text/plain',
 };
 
@@ -59,9 +68,69 @@ const dateVariants = (iso) => {
   return [`${year}-${month}-${day}`, `${day}/${month}/${year}`, `${day}-${month}-${year}`, `${day}.${month}.${year}`];
 };
 
-/** Pull the text layer out of a PDF (Flate or raw streams) or a plain-text file. */
+/**
+ * Read one entry out of a ZIP container (DOCX). Walks the central directory so
+ * the local headers are handled correctly; stored and deflated entries both work.
+ */
+function zipEntry(buffer, wanted) {
+  const EOCD = 0x06054b50;
+  let eocd = -1;
+  for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 66560); i -= 1) {
+    if (buffer.readUInt32LE(i) === EOCD) { eocd = i; break; }
+  }
+  if (eocd < 0) return null;
+  const entries = buffer.readUInt16LE(eocd + 10);
+  let offset = buffer.readUInt32LE(eocd + 16);
+  for (let i = 0; i < entries; i += 1) {
+    if (offset + 46 > buffer.length || buffer.readUInt32LE(offset) !== 0x02014b50) return null;
+    const method = buffer.readUInt16LE(offset + 10);
+    const compressedSize = buffer.readUInt32LE(offset + 20);
+    const nameLength = buffer.readUInt16LE(offset + 28);
+    const extraLength = buffer.readUInt16LE(offset + 30);
+    const commentLength = buffer.readUInt16LE(offset + 32);
+    const localOffset = buffer.readUInt32LE(offset + 42);
+    const name = buffer.subarray(offset + 46, offset + 46 + nameLength).toString('utf8');
+    if (name === wanted) {
+      const localNameLength = buffer.readUInt16LE(localOffset + 26);
+      const localExtraLength = buffer.readUInt16LE(localOffset + 28);
+      const start = localOffset + 30 + localNameLength + localExtraLength;
+      const data = buffer.subarray(start, start + compressedSize);
+      try {
+        if (method === 0) return data;
+        if (method === 8) return inflateRawSync(data, { maxOutputLength: MAX_STREAM_BYTES });
+      } catch {
+        return null;
+      }
+      return null;
+    }
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  return null;
+}
+
+/** Pull the visible text out of word/document.xml (Word runs, tabs and breaks). */
+function docxText(buffer) {
+  const xml = zipEntry(buffer, 'word/document.xml')?.toString('utf8') ?? '';
+  if (!xml) return '';
+  return xml
+    .replace(/<w:tab[^>]*\/>/g, ' ')
+    .replace(/<w:br[^>]*\/>/g, '\n')
+    .replace(/<\/w:p>/g, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** Pull the text layer out of a PDF (Flate or raw streams), a DOCX or a plain-text file. */
 function extractText(buffer, mime) {
   if (mime === 'text/plain') return buffer.toString('utf8').trim();
+  if (mime === DOCX_MIME) return docxText(buffer);
   if (mime !== 'application/pdf') return '';
 
   const raw = buffer.toString('latin1');
@@ -88,7 +157,7 @@ function extractText(buffer, mime) {
 }
 
 function ocrFields(text) {
-  const amounts = [...text.matchAll(/(?:₹|INR|Rs\.?\s*)([\d,]+(?:\.\d{1,2})?)/gi)].map((m) => m[1]);
+  const amounts = [...text.matchAll(/(?:₹|INR|Rs\.?)\s*([\d,]+(?:\.\d{1,2})?)/gi)].map((m) => m[1]);
   const dates = [...text.matchAll(/\b(\d{4}-\d{2}-\d{2}|\d{2}[/.-]\d{2}[/.-]\d{4})\b/g)].map((m) => m[1]);
   const type = /discharge|medical|hospital/i.test(text)
     ? 'Medical record'
@@ -150,7 +219,7 @@ export function analyseDocument({ buffer, name, claim, duplicateMatches = [] }) 
   }
 
   if (!detected) {
-    add('critical', 'signature', 'File signature not recognised', 'The bytes match no accepted PDF, PNG, JPEG or WebP signature.');
+    add('critical', 'signature', 'File signature not recognised', 'The bytes match no accepted PDF, DOCX, PNG, JPEG or WebP signature.');
   } else if (declaredType && declaredType !== detected.mime) {
     add('critical', 'type-mismatch', 'File content does not match its extension', `A .${extensionOf(name)} file was uploaded but the bytes are ${detected.label}.`);
   } else {
@@ -166,14 +235,21 @@ export function analyseDocument({ buffer, name, claim, duplicateMatches = [] }) 
     );
   }
 
-  const text = detected?.mime === 'application/pdf' || detected?.mime === 'text/plain' ? extractText(buffer, detected.mime) : '';
+  const text = detected ? extractText(buffer, detected.mime) : '';
   const confidence = text ? Math.min(0.97, 0.84 + Math.min(text.length, 2400) / 2400 * 0.12) : 0;
   const fields = ocrFields(text);
 
   if (text.length >= 40) {
     add('pass', 'ocr', 'OCR read the text layer', `${text.length} characters extracted at ${Math.round(confidence * 100)}% confidence.`);
-  } else if (detected?.mime === 'application/pdf') {
-    add('warn', 'ocr', 'No machine-readable text layer', 'The PDF is a scan or image-only export; a reviewer must read it manually.');
+  } else if (detected?.mime === 'application/pdf' || detected?.mime === DOCX_MIME) {
+    add(
+      'warn',
+      'ocr',
+      'No machine-readable text layer',
+      detected.mime === DOCX_MIME
+        ? 'The Word file holds no extractable text (it may be images inside a document); a reviewer must read it manually.'
+        : 'The PDF is a scan or image-only export; a reviewer must read it manually.',
+    );
   } else {
     add('warn', 'ocr', 'Image needs manual OCR', 'No text layer exists in an image; a reviewer must confirm the printed fields visually.');
   }

@@ -198,7 +198,7 @@ export default function Portal() {
                   <input
                     type="file"
                     className="hidden"
-                    accept=".pdf,.jpg,.jpeg,.png,.webp"
+                    accept=".pdf,.docx,.jpg,.jpeg,.png,.webp"
                     onChange={async (event) => {
                       const file = event.target.files?.[0];
                       if (!file) return;
